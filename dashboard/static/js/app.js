@@ -1734,6 +1734,48 @@ async function xdrInstallK8s() {
     }
 }
 
+// Upload a GCP Artifact Registry auth JSON and create the image pull secret.
+// The file is read in the browser and POSTed as text; the backend docker-cp's
+// it into the toolbox and runs `kubectl create secret` there (idempotent).
+async function uploadPullSecret(inputEl) {
+    const file = inputEl.files && inputEl.files[0];
+    inputEl.value = '';  // allow re-selecting the same file later
+    if (!file) return;
+
+    const btn = document.getElementById('pull-secret-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating...'; }
+
+    openTab('terminal');
+    termWrite('\n' + '─'.repeat(50) + '\n');
+    termWrite(`Image Pull Secret - reading ${file.name} (${file.size} bytes)...\n`);
+
+    try {
+        const authJson = await file.text();
+        // Validate client-side so we fail fast with a clear message
+        try { JSON.parse(authJson); }
+        catch (e) { termWrite('[FAIL] Selected file is not valid JSON.\n'); return; }
+
+        const resp = await fetch('/api/k8s/image-pull-secret', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ auth_json: authJson })
+        });
+        const data = await resp.json();
+
+        if (data.status === 'ok' && data.task_id) {
+            termWrite(`Creating ${data.secret_name} in namespace ${data.namespace} (registry ${data.registry})...\n`);
+            state.currentTaskId = data.task_id;
+            startPolling(data.task_id);
+        } else {
+            termWrite(`[FAIL] ${data.message || 'Unknown error'}\n`);
+        }
+    } catch (e) {
+        termWrite(`[FAIL] Request failed: ${e.message}\n`);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Image Pull Secret'; }
+    }
+}
+
 function updateCortexConsoleLink(apiBaseUrl) {
     const panel = document.getElementById('cortex-console-link');
     const link = document.getElementById('cortex-console-url');
@@ -1961,10 +2003,64 @@ function attackStep6() {
     apiCall('/api/attack/step6');
 }
 
+const SHELL_PLACEHOLDER =
+    'Execute command on compromised pod (e.g. id, cat /etc/passwd, ls /host)...';
+
+function resetShellInput() {
+    const input = document.getElementById('shell-input');
+    input.type = 'text';
+    input.placeholder = SHELL_PLACEHOLDER;
+    state.pendingArgocdLogin = null;
+}
+
 function shellExec() {
     const input = document.getElementById('shell-input');
+
+    // If we previously prompted for an Argo CD password, this submission IS the
+    // password — send it to the interactive login endpoint (runs in the toolbox).
+    if (state.pendingArgocdLogin) {
+        const password = input.value;
+        const command = state.pendingArgocdLogin;
+        resetShellInput();
+        input.value = '';
+        termWrite('••••••••\n\n');
+        if (!password) {
+            termWrite('Login aborted: no password entered.\n');
+            return;
+        }
+        apiCall('/api/toolbox/argocd-login', 'POST', { command, password });
+        return;
+    }
+
     const cmd = input.value.trim();
     if (!cmd) return;
+
+    // Normalize line-continuations / extra whitespace so paste-friendly
+    // multi-flag commands are recognized.
+    const norm = cmd.replace(/\\\s*$/, '').replace(/\s+/g, ' ').trim();
+
+    // `argocd` lives in the toolbox, not the compromised pod. Route it there.
+    if (/^argocd\b/i.test(norm)) {
+        input.value = '';
+        // `argocd login` with no password → prompt for it interactively.
+        const isLogin = /^argocd\s+login\b/i.test(norm);
+        const hasPassword = /--password(\s|=)/.test(norm) || /--sso\b/.test(norm);
+        if (isLogin && !hasPassword) {
+            termWriteHeader('argocd login');
+            termWrite(`> ${norm}\n\n`);
+            termWrite('Password: ');
+            state.pendingArgocdLogin = norm;
+            input.type = 'password';
+            input.placeholder = 'Enter Argo CD password, then press Enter';
+            input.focus();
+            return;
+        }
+        // Any other argocd command (incl. login with an inline --password/--sso)
+        // runs verbatim in the toolbox.
+        termWriteHeader(`$ ${norm}`);
+        apiCall('/api/toolbox/exec', 'POST', { command: norm });
+        return;
+    }
 
     termWriteHeader(`Remote Shell: ${cmd}`);
     apiCall('/api/attack/shell', 'POST', { command: cmd });
@@ -2665,6 +2761,7 @@ function refreshToolboxVersions() {
             { name: 'kubectl', value: v.kubectl || '—' },
             { name: 'AWS CLI', value: v.aws || '—' },
             { name: 'Helm', value: v.helm || '—' },
+            { name: 'Argo CD CLI', value: v.argocd || '—' },
             { name: 'Node.js', value: v.node || '—' },
             { name: 'Docker', value: v.docker || '—' },
             { name: 'CortexCLI', value: v.cortexcli || '—' },

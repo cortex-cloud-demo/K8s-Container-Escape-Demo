@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Code-to-Cloud-to-SOC - K8s Container Escape Demo</title>
     <link rel="stylesheet" href="/static/css/style.css?v=38">
+    <link rel="stylesheet" href="/static/css/ui-enhance.css?v=1">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💀</text></svg>">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
@@ -672,6 +673,8 @@
                     <button class="btn btn-primary" onclick="xdrInstallK8s()" id="xdr-install-btn">Install on Cluster</button>
                     <button class="btn btn-ghost" onclick="xdrCheckStatus()">Dist Status</button>
                     <button class="btn btn-ghost" onclick="xdrAgentStatus()">Agent Status</button>
+                    <button class="btn btn-ghost" onclick="document.getElementById('pull-secret-file').click()" id="pull-secret-btn" title="Upload a GCP Artifact Registry auth JSON and create the image pull secret in the cluster">Image Pull Secret</button>
+                    <input type="file" id="pull-secret-file" accept=".json,application/json" style="display:none" onchange="uploadPullSecret(this)">
                 </div>
                 <!-- XDR distribution info -->
                 <div class="cluster-info" id="xdr-info-panel" style="display:none;">
@@ -945,21 +948,37 @@
     <!-- ─── Content ────────────────────────────── -->
     <main class="content">
         <div class="content-header">
+            <div class="tab-bar" role="tablist">
+                <div class="tab-group" data-group="flow">
+                    <span class="tab-group-label">Attack Flow</span>
+                    <div class="tab-group-items">
+                        <button class="tab" data-tab="c2c2s" data-accent="green" onclick="openTab('c2c2s')"><span class="tab-ico">&#128279;</span><span class="tab-label">Code&nbsp;&rarr;&nbsp;Cloud&nbsp;&rarr;&nbsp;SOC</span></button>
+                        <button class="tab active" data-tab="overview" data-accent="purple" onclick="openTab('overview')"><span class="tab-ico">&#9729;</span><span class="tab-label">Cloud / Runtime</span></button>
+                        <button class="tab" data-tab="appsec" data-accent="cyan" onclick="openTab('appsec')"><span class="tab-ico">&#128737;</span><span class="tab-label">AppSec</span></button>
+                        <button class="tab" data-tab="platform" data-accent="cyan" onclick="openTab('platform')"><span class="tab-ico">&#127959;</span><span class="tab-label">Architecture</span></button>
+                    </div>
+                </div>
+                <div class="tab-group" data-group="consoles">
+                    <span class="tab-group-label">Consoles</span>
+                    <div class="tab-group-items">
+                        <button class="tab" data-tab="terminal" data-accent="red" onclick="openTab('terminal')"><span class="tab-ico">&#128421;</span><span class="tab-label">Terminal</span></button>
+                        <button class="tab" data-tab="kubectl" data-accent="blue" onclick="openTab('kubectl')"><span class="tab-ico">&#9784;</span><span class="tab-label">kubectl</span></button>
+                        <button class="tab" data-tab="playbook" data-accent="green" onclick="openTab('playbook')"><span class="tab-ico">&#9889;</span><span class="tab-label">Cortex</span></button>
+                    </div>
+                </div>
+                <div class="tab-group" data-group="intel">
+                    <span class="tab-group-label">Intel</span>
+                    <div class="tab-group-items">
+                        <button class="tab tab-soc-btn" data-tab="soc" data-accent="red" onclick="openTab('soc')"><span class="tab-ico">&#128680;</span><span class="tab-label">SOC Live</span></button>
+                        <button class="tab tab-code-btn" data-tab="code" data-accent="cyan" onclick="openTab('code')"><span class="tab-ico">&#128187;</span><span class="tab-label">Code</span></button>
+                        <button class="tab tab-radar-btn" data-tab="radar" data-accent="cyan" onclick="openTab('radar')"><span class="tab-ico">&#128225;</span><span class="tab-label">Radar</span></button>
+                    </div>
+                </div>
+            </div>
             <div class="content-header-left">
+                <span class="task-state-dot" id="task-state-dot" title="Task state"></span>
                 <h2 id="current-task-name">Ready</h2>
                 <span class="task-info" id="current-task-status">idle</span>
-            </div>
-            <div class="tab-bar">
-                <button class="tab" data-tab="c2c2s" onclick="openTab('c2c2s')" style="color:var(--accent-green);font-weight:700;">Code to Cloud to SOC</button>
-                <button class="tab active" data-tab="overview" onclick="openTab('overview')" style="color:var(--accent-purple);font-weight:700;">Cloud / Runtime Security</button>
-                <button class="tab" data-tab="appsec" onclick="openTab('appsec')" style="color:var(--accent-cyan);font-weight:700;">AppSec</button>
-                <button class="tab" data-tab="terminal" onclick="openTab('terminal')">Terminal</button>
-                <button class="tab" data-tab="kubectl" onclick="openTab('kubectl')">kubectl</button>
-                <button class="tab" data-tab="playbook" onclick="openTab('playbook')">Cortex</button>
-                <button class="tab tab-soc-btn" data-tab="soc" onclick="openTab('soc')">SOC Live</button>
-                <button class="tab tab-code-btn" data-tab="code" onclick="openTab('code')">Code</button>
-                <button class="tab tab-radar-btn" data-tab="radar" onclick="openTab('radar')">Security Radar</button>
-                <button class="tab" data-tab="platform" onclick="openTab('platform')" style="color:var(--accent-cyan);font-weight:700;">Architecture</button>
             </div>
         </div>
 
@@ -1854,10 +1873,14 @@
         <!-- Terminal Tab -->
         <div class="terminal-container tab-content" id="tab-terminal">
             <div class="terminal" id="terminal-output"></div>
-            <div class="terminal-input-bar">
-                <span class="prompt-sign">$</span>
-                <input type="text" id="shell-input" placeholder="Execute command on compromised pod (e.g. id, cat /etc/passwd, ls /host)..." />
-                <button onclick="shellExec()">EXEC</button>
+            <div class="terminal-input-bar cmd-bar" data-target="terminal-output">
+                <span class="prompt-sign" title="Compromised pod shell">root@pod<span class="prompt-caret">#</span></span>
+                <input type="text" id="shell-input" autocomplete="off" spellcheck="false"
+                       placeholder="Execute on compromised pod — id, cat /etc/passwd, ls /host …   (↑/↓ history)" />
+                <div class="cmd-bar-actions">
+                    <button class="cmd-icon-btn" data-cmd-history="shell-input" title="Command history">&#8963;</button>
+                    <button class="cmd-run-btn" onclick="shellExec()">EXEC <kbd>&#9166;</kbd></button>
+                </div>
             </div>
         </div>
 
@@ -1881,10 +1904,14 @@
                 <button class="btn-shortcut btn-danger" onclick="kubectlRun('delete pod -n vuln-app --all --force --grace-period=0')">kill pods</button>
             </div>
             <div class="terminal" id="kubectl-output"></div>
-            <div class="terminal-input-bar kubectl-bar">
-                <span class="prompt-sign kubectl-prompt">kubectl</span>
-                <input type="text" id="kubectl-input" placeholder="get pods -n vuln-app, describe node, logs deployment/vuln-app -n vuln-app..." />
-                <button onclick="kubectlExec()">RUN</button>
+            <div class="terminal-input-bar kubectl-bar cmd-bar" data-target="kubectl-output">
+                <span class="prompt-sign kubectl-prompt" title="Runs against the connected cluster">kubectl</span>
+                <input type="text" id="kubectl-input" autocomplete="off" spellcheck="false"
+                       placeholder="get pods -n vuln-app · describe node · logs deployment/vuln-app -n vuln-app …   (↑/↓ history)" />
+                <div class="cmd-bar-actions">
+                    <button class="cmd-icon-btn" data-cmd-history="kubectl-input" title="Command history">&#8963;</button>
+                    <button class="cmd-run-btn" onclick="kubectlExec()">RUN <kbd>&#9166;</kbd></button>
+                </div>
             </div>
         </div>
 
@@ -2676,6 +2703,6 @@ clusters:
     </div>
 </div>
 
-<script src="/static/js/app.js?v=65"></script>
-</body>
+<script src="/static/js/app.js?v=66"></script>
+<script src="/static/js/ui-enhance.js?v=1" defer></script></body>
 </html>

@@ -7,7 +7,7 @@
 FROM --platform=$BUILDPLATFORM ubuntu:24.04
 
 LABEL maintainer="chrisley75"
-LABEL purpose="Runner Toolbox - CLI tools for K8s Container Escape Demo (terraform, kubectl, aws, helm, cortexcli, node.js)"
+LABEL purpose="Runner Toolbox - CLI tools for K8s Container Escape Demo (terraform, kubectl, aws, helm, argocd, cortexcli, node.js)"
 LABEL org.opencontainers.image.ref.name="k8s-escape-demo-toolbox"
 
 ARG TARGETPLATFORM
@@ -84,6 +84,20 @@ RUN ARCH=$(dpkg --print-architecture) && \
     rm -rf /tmp/helm.tar.gz /tmp/linux-${ARCH} && \
     echo "Helm $(helm version --short) installed"
 
+# ─── Argo CD CLI ─────────────────────────────────────────────────────────────
+# Enables `argocd login` / `argocd cluster add` from the dashboard terminal.
+# Override with --build-arg ARGOCD_VERSION=vX.Y.Z to pin a specific release.
+ARG ARGOCD_VERSION=latest
+RUN ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARGOCD_VERSION" = "latest" ]; then \
+        URL="https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-${ARCH}"; \
+    else \
+        URL="https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-${ARCH}"; \
+    fi && \
+    curl -fsSL "$URL" -o /usr/local/bin/argocd && \
+    chmod +x /usr/local/bin/argocd && \
+    echo "argocd $(argocd version --client --short 2>/dev/null) installed"
+
 # ─── Cortex CLI dependencies ─────────────────────────────────────────────────
 # libhyperscan is required by cortexcli on Linux
 RUN apt-get update -qq && \
@@ -128,6 +142,7 @@ RUN echo "=== Toolbox versions ===" && \
     (gcloud --version 2>/dev/null | head -1 || echo "gcloud: not available") && \
     (gke-gcloud-auth-plugin --version 2>/dev/null | head -1 || echo "gke-gcloud-auth-plugin: not available") && \
     (helm version --short 2>/dev/null || echo "helm: not available") && \
+    (argocd version --client --short 2>/dev/null || echo "argocd: not available") && \
     (node --version 2>/dev/null || echo "node: not available") && \
     (cortexcli --version 2>/dev/null || echo "cortexcli: not available") && \
     echo "========================"
