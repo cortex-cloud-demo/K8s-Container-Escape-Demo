@@ -440,6 +440,10 @@ def generate_gke_kubeconfig():
     project = tf_output(TERRAFORM_GCP_DIR, "project_id", env) or gcp_credentials.get("project_id", "")
     region = tf_output(TERRAFORM_GCP_DIR, "region", env) or gcp_credentials.get("region") or "europe-west1"
     cluster = tf_output(TERRAFORM_GCP_DIR, "cluster_name", env) or "gke-escape-demo"
+    # The cluster is zonal (location = var.zone), so --region would 404.
+    # Prefer the cluster_location output; if absent (state predates it),
+    # discover the location at runtime and fall back to the region.
+    location = tf_output(TERRAFORM_GCP_DIR, "cluster_location", env) or ""
 
     if not project:
         return False, "GCP project_id not configured. Add GCP credentials first.", {}
@@ -457,9 +461,14 @@ def generate_gke_kubeconfig():
         'gcloud auth activate-service-account '
         '--key-file="$GOOGLE_APPLICATION_CREDENTIALS" '
         f"--project={project}; "
-        "echo '==> gcloud container clusters get-credentials'; "
+        f"LOC='{location}'; "
+        'if [ -z "$LOC" ]; then '
+        f"LOC=$(gcloud container clusters list --project={project} "
+        f"--filter='name={cluster}' --format='value(location)' --limit=1); fi; "
+        f'[ -n "$LOC" ] || LOC={region}; '
+        "echo \"==> gcloud container clusters get-credentials (location: $LOC)\"; "
         f"gcloud container clusters get-credentials {cluster} "
-        f"--region {region} --project {project}"
+        f'--location "$LOC" --project {project}'
     )
     # Start from a clean kubeconfig: gcloud MERGES into an existing file, so a
     # stale EKS entry from a previous mode would linger as clusters[0] and get
