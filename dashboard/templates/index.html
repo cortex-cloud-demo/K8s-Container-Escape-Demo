@@ -279,6 +279,25 @@
                     <button class="btn btn-primary" onclick="buildPush()">Build & Push</button>
                     <button class="btn btn-ghost" onclick="copyEcrUri()" title="Resolve the full ECR repository URI (for the manual ECR pipeline inputs) and copy it to the clipboard">Get ECR URI</button>
                 </div>
+                <!-- Code-to-Cloud traceability guidance -->
+                <details class="build-c2c-tip">
+                    <summary>&#128161; Best for Code-to-Cloud traceability</summary>
+                    <div class="build-c2c-tip-body">
+                        <p>For a full Code-to-Cloud demo, build the image from a CI pipeline instead of this button:</p>
+                        <ol>
+                            <li><strong>Fork</strong> this repo into your GitHub organization that is <strong>onboarded in Cortex Cloud</strong>.</li>
+                            <li>In the fork, go to <em>Settings &rarr; Secrets and variables &rarr; Actions</em> and add these <strong>Repository secrets</strong>:
+                                <ul>
+                                    <li><code>GCP_SA_KEY</code>: the Service Account JSON key from the <em>GCP Credentials</em> step</li>
+                                    <li><code>GCP_PROJECT_ID</code>: your GCP project ID</li>
+                                    <li>Optional: <code>GAR_LOCATION</code> (default <code>europe-west1</code>), <code>GAR_REPOSITORY</code> (default <code>k8s-escape-demo-vuln-app</code>)</li>
+                                </ul>
+                            </li>
+                            <li>Under <em>Actions</em>, run <strong>&ldquo;02 (GCP) - Build &amp; Push Vulnerable Image to Artifact Registry&rdquo;</strong>.</li>
+                        </ol>
+                        <p>Cortex Cloud then links the running container back to the repo and commit through the <strong>image digest</strong> produced by the CI pipeline.</p>
+                    </div>
+                </details>
             </div>
 
             <div class="step-card" id="card-deploy">

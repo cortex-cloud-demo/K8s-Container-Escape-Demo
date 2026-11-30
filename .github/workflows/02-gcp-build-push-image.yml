@@ -8,10 +8,14 @@ on:
       - "app/**"
       - "Dockerfile"
 
+# Configuration is read from GitHub Secrets:
+#   GCP_PROJECT_ID  (required)
+#   GAR_LOCATION    (optional, defaults to europe-west1)
+#   GAR_REPOSITORY  (optional, defaults to k8s-escape-demo-vuln-app)
 env:
-  GCP_PROJECT_ID: prod-ai53sg
-  GAR_LOCATION: europe-west1
-  GAR_REPOSITORY: k8s-escape-demo-vuln-app
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GAR_LOCATION: ${{ secrets.GAR_LOCATION || 'europe-west1' }}
+  GAR_REPOSITORY: ${{ secrets.GAR_REPOSITORY || 'k8s-escape-demo-vuln-app' }}
 
 permissions:
   id-token: write
@@ -23,6 +27,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Validate configuration
+        run: |
+          if [ -z "$GCP_PROJECT_ID" ]; then
+            echo "::error::GitHub secret GCP_PROJECT_ID is not set."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
