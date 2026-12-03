@@ -597,6 +597,7 @@ def toolbox_status():
             "echo kubectl=$(kubectl version --client --short 2>/dev/null || kubectl version --client 2>/dev/null | head -1); "
             "echo aws=$(aws --version 2>/dev/null); "
             "echo helm=$(helm version --short 2>/dev/null); "
+            "echo argocd=$(argocd version --client --short 2>/dev/null); "
             "echo node=$(node --version 2>/dev/null); "
             "echo docker=$(docker --version 2>/dev/null); "
             "echo cortexcli=$(cortexcli --version 2>/dev/null || echo not installed); "
@@ -2591,6 +2592,99 @@ def attack_shell():
     return jsonify({"task_id": task_id})
 
 
+# ─── Toolbox CLI (argocd) ───────────────────────────────────────────────────
+
+
+def _normalize_cli(cmd):
+    """Collapse line continuations / newlines / repeated whitespace in a
+    user-typed CLI command into a single clean line."""
+    cmd = (cmd or "").replace("\\\n", " ").replace("\\", " ")
+    cmd = cmd.replace("\n", " ").replace("\r", " ")
+    return re.sub(r"\s+", " ", cmd).strip()
+
+
+# Characters that could break out of the single CLI command we build. The
+# toolbox is a trusted local container, but we still refuse shell metacharacters
+# so these endpoints only ever run the argocd command the user actually typed.
+_CLI_FORBIDDEN = (";", "&", "|", "`", "$", "(", ")", "<", ">", "\n", "\r")
+
+
+@app.route("/api/toolbox/argocd-login", methods=["POST"])
+def toolbox_argocd_login():
+    """Run `argocd login` inside the toolbox with an interactively-supplied
+    password.
+
+    The Terminal tab's normal shell talks to the compromised pod's webshell,
+    which is stateless and has no stdin — so an interactive password prompt is
+    impossible there. The argocd CLI also only exists in the toolbox container.
+    This endpoint bridges that: it feeds the password to `argocd login
+    --password-stdin` via a file copied into the container, so the secret never
+    appears in argv (and therefore never in `ps` output or the task log).
+    """
+    data = request.json or {}
+    command = _normalize_cli(data.get("command"))
+    password = data.get("password") or ""
+
+    if not command.startswith("argocd login"):
+        return jsonify({"error": "This endpoint only runs 'argocd login'."}), 400
+    # Strip any inline password the user may have typed; we always use stdin.
+    command = re.sub(r"--password(=|\s+)\S+", "", command)
+    # Drop --password-stdin too — this argocd build has no such flag; we feed
+    # the password through stdin via a redirect instead.
+    command = re.sub(r"\s*--password-stdin\b", "", command)
+    command = re.sub(r"\s+", " ", command).strip()
+    if any(c in command for c in _CLI_FORBIDDEN):
+        return jsonify({"error": "Invalid characters in command."}), 400
+    if not password:
+        return jsonify({"error": "No password provided."}), 400
+    if not is_toolbox_running():
+        return jsonify({"error": "Toolbox container is not running. Start the Runner first."}), 400
+
+    # Copy the password into the container as a file and feed it to argocd via
+    # stdin. `argocd login` has no --password-stdin flag, but when its password
+    # prompt sees a non-TTY stdin it falls back to reading one line from it — so
+    # redirecting the file into stdin supplies the password without it ever
+    # appearing in argv (keeping the secret out of `ps` / the docker-exec line).
+    pass_path = "/tmp/.argocd_pass"
+    tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".pass", delete=False)
+    tmp.write(password + "\n")
+    tmp.close()
+    cp = subprocess.run(
+        f"docker cp {tmp.name} {TOOLBOX_CONTAINER}:{pass_path}",
+        shell=True, capture_output=True, text=True, timeout=10,
+    )
+    os.unlink(tmp.name)
+    if cp.returncode != 0:
+        return jsonify({"error": f"Failed to stage password in toolbox: {cp.stderr.strip()}"}), 500
+
+    run = (
+        f"{command} < {pass_path}; __rc=$?; rm -f {pass_path}; "
+        f'if [ "$__rc" -eq 0 ]; then echo "Logged in to Argo CD."; fi; exit $__rc'
+    )
+    task_id = create_task("argocd login", run, use_toolbox=True)
+    return jsonify({"task_id": task_id})
+
+
+@app.route("/api/toolbox/exec", methods=["POST"])
+def toolbox_exec():
+    """Run an argocd command inside the toolbox container.
+
+    Scoped to `argocd ...` so this stays a thin convenience over the toolbox CLI
+    rather than a general remote-exec endpoint. Login (which needs a password) is
+    handled by /api/toolbox/argocd-login instead.
+    """
+    command = _normalize_cli((request.json or {}).get("command"))
+    if not command.startswith("argocd "):
+        return jsonify({"error": "Only 'argocd' commands are allowed here."}), 400
+    if any(c in command for c in _CLI_FORBIDDEN):
+        return jsonify({"error": "Invalid characters in command."}), 400
+    if not is_toolbox_running():
+        return jsonify({"error": "Toolbox container is not running. Start the Runner first."}), 400
+
+    task_id = create_task(f"{command[:40]}", command, use_toolbox=True)
+    return jsonify({"task_id": task_id})
+
+
 # ─── Lambda Management ──────────────────────────────────────────────────────
 
 
@@ -4120,6 +4214,99 @@ echo "=================================================="
         "status": "ok",
         "task_id": task_id,
         "distribution_id": dist_id,
+    })
+
+
+# ─── Image Pull Secret (for pulling Cortex images from GAR) ──────────────────
+
+
+@app.route("/api/k8s/image-pull-secret", methods=["POST"])
+def create_image_pull_secret():
+    """Create a docker-registry image pull secret in the cluster from an
+    uploaded GCP Artifact Registry auth JSON.
+
+    kubectl only works inside the toolbox container, so the uploaded JSON is
+    copied into the toolbox via `docker cp`, then the secret is created there
+    (idempotently). The temp file is removed from the container afterwards.
+    The JSON is never written into the project/git tree.
+    """
+    if not is_toolbox_running():
+        return jsonify({"status": "error", "message": "Toolbox container is not running."}), 400
+
+    data = request.json or {}
+    auth_json = data.get("auth_json", "")
+    if not auth_json.strip():
+        return jsonify({"status": "error", "message": "No auth JSON provided."}), 400
+
+    # Validate it's real JSON before shipping it to the cluster
+    try:
+        json.loads(auth_json)
+    except (ValueError, TypeError):
+        return jsonify({"status": "error", "message": "Uploaded file is not valid JSON."}), 400
+
+    # Defaults match the Cortex demo; allow overrides but sanitize to a safe charset
+    def _sanitize(value, default):
+        value = (value or default).strip()
+        return "".join(c for c in value if c.isalnum() or c in "-._") or default
+
+    namespace = _sanitize(data.get("namespace"), "panw")
+    secret_name = _sanitize(data.get("secret_name"), "cortex-image-pull-secret")
+    registry = _sanitize(data.get("registry"), "europe-west4-docker.pkg.dev")
+
+    # Copy the auth JSON into the toolbox (not into the project mount)
+    container_path = "/tmp/.cortex_pull_auth.json"
+    try:
+        tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False)
+        tmp.write(auth_json)
+        tmp.close()
+        cp = subprocess.run(
+            f"docker cp {tmp.name} {TOOLBOX_CONTAINER}:{container_path}",
+            shell=True, capture_output=True, timeout=10, text=True,
+        )
+        os.unlink(tmp.name)
+        if cp.returncode != 0:
+            return jsonify({"status": "error", "message": f"docker cp failed: {cp.stderr.strip()}"}), 500
+    except Exception as e:
+        return jsonify({"status": "error", "message": f"Failed to copy auth into toolbox: {e}"}), 500
+
+    # Create namespace (if missing) + secret (idempotent apply), then clean up.
+    cmd = f"""set -e
+trap 'rm -f {container_path}' EXIT
+echo "=================================================="
+echo "  Image Pull Secret"
+echo "=================================================="
+echo "    Namespace : {namespace}"
+echo "    Secret    : {secret_name}"
+echo "    Registry  : {registry}"
+echo ""
+echo "==> Ensuring namespace exists..."
+kubectl get namespace "{namespace}" >/dev/null 2>&1 && echo "    namespace/{namespace} already exists" || kubectl create namespace "{namespace}"
+echo ""
+echo "==> Applying docker-registry secret (idempotent)..."
+kubectl create secret docker-registry "{secret_name}" \
+  -n "{namespace}" \
+  --docker-server="{registry}" \
+  --docker-username=_json_key \
+  --docker-password="$(cat {container_path})" \
+  --dry-run=client -o yaml | kubectl apply -f -
+echo ""
+echo "==> Verify:"
+kubectl -n "{namespace}" get secret "{secret_name}"
+REGS=$(kubectl -n "{namespace}" get secret "{secret_name}" -o jsonpath='{{.data.\\.dockerconfigjson}}' | base64 -d | python3 -c "import sys,json; print(', '.join(json.load(sys.stdin).get('auths',{{}}).keys()))" 2>/dev/null || echo "")
+echo "    Registries in secret: $REGS"
+echo ""
+echo "=================================================="
+echo "  Done."
+echo "=================================================="
+"""
+
+    task_id = create_task(f"Image Pull Secret: {secret_name}", cmd, use_toolbox=True)
+    return jsonify({
+        "status": "ok",
+        "task_id": task_id,
+        "namespace": namespace,
+        "secret_name": secret_name,
+        "registry": registry,
     })
 
 

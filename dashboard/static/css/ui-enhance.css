@@ -1,0 +1,417 @@
+/* ============================================================================
+   UI ENHANCEMENT LAYER  —  "Refined Red-Team" theme
+   Loaded AFTER style.css; overrides + augments. Scoped to specific components
+   so the existing 2.5k-line base stays intact.
+   ============================================================================ */
+
+:root {
+    --ux-radius: 10px;
+    --ux-radius-sm: 7px;
+    --ux-glow-red:   0 0 0 1px rgba(239,68,68,.35), 0 0 18px -2px rgba(239,68,68,.45);
+    --ux-glow-amber: 0 0 0 1px rgba(249,115,22,.35), 0 0 18px -2px rgba(249,115,22,.45);
+    --ux-shadow-1: 0 2px 10px rgba(0,0,0,.35);
+    --ux-shadow-2: 0 8px 30px rgba(0,0,0,.5);
+    --ux-ease: cubic-bezier(.4, 0, .2, 1);
+    --accent: var(--accent-blue);          /* set per-tab via [data-accent] */
+}
+[data-accent="red"]    { --accent: var(--accent-red); }
+[data-accent="green"]  { --accent: var(--accent-green); }
+[data-accent="blue"]   { --accent: var(--accent-blue); }
+[data-accent="orange"] { --accent: var(--accent-orange); }
+[data-accent="purple"] { --accent: var(--accent-purple); }
+[data-accent="cyan"]   { --accent: var(--accent-cyan); }
+
+/* ─── Header shine ─────────────────────────────────────────────────────── */
+.header { position: relative; overflow: hidden; }
+.header::after {
+    content: "";
+    position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent-red), transparent);
+    opacity: .5;
+}
+
+/* ============================================================================
+   CONTENT HEADER  —  two rows: grouped tabs on top, task status below
+   Fixes the title ↔ tab overlap.
+   ============================================================================ */
+.content-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: .55rem;
+    padding: .6rem 1rem .45rem;
+    background: linear-gradient(180deg, var(--bg-card), var(--bg-dark));
+}
+
+/* ─── Tab bar: horizontally groupable + scrollable, never overlaps ─────── */
+.tab-bar {
+    display: flex;
+    align-items: stretch;
+    gap: .5rem;
+    background: transparent;
+    padding: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    -ms-overflow-style: none;
+    mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+}
+.tab-bar::-webkit-scrollbar { height: 6px; }
+.tab-bar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+.tab-group {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex-shrink: 0;
+    padding: 4px 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--ux-radius);
+    background: rgba(255,255,255,.015);
+}
+.tab-group-label {
+    font-size: .54rem;
+    font-weight: 800;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    padding: 0 4px;
+    opacity: .85;
+}
+.tab-group[data-group="flow"]     { border-color: rgba(168,85,247,.25); }
+.tab-group[data-group="consoles"] { border-color: rgba(59,130,246,.25); }
+.tab-group[data-group="intel"]    { border-color: rgba(239,68,68,.25); }
+.tab-group[data-group="flow"]     .tab-group-label { color: var(--accent-purple); }
+.tab-group[data-group="consoles"] .tab-group-label { color: var(--accent-blue); }
+.tab-group[data-group="intel"]    .tab-group-label { color: var(--accent-red); }
+.tab-group-items { display: flex; gap: 3px; }
+
+/* ─── Individual tab ──────────────────────────────────────────────────── */
+.tab {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .45rem .7rem;
+    font-size: .76rem;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid transparent;
+    border-radius: var(--ux-radius-sm);
+    color: var(--text-dim);
+    background: transparent;
+    transition: all .18s var(--ux-ease);
+    position: relative;
+}
+.tab .tab-ico { font-size: .9rem; line-height: 1; filter: grayscale(.3); opacity: .9; }
+.tab:hover {
+    color: var(--text);
+    background: var(--bg-card-hover);
+    border-color: var(--border);
+    transform: translateY(-1px);
+}
+.tab.active {
+    color: #fff !important;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+                0 0 16px -4px var(--accent);
+}
+.tab.active .tab-ico { filter: none; opacity: 1; }
+.tab.active::after {
+    content: "";
+    position: absolute; left: 20%; right: 20%; bottom: -5px; height: 2px;
+    background: var(--accent);
+    border-radius: 2px;
+    box-shadow: 0 0 8px var(--accent);
+}
+/* keep the base theme's !important accent colours readable when active */
+.tab.tab-soc-btn.active, .tab.tab-code-btn.active, .tab.tab-radar-btn.active { color:#fff !important; }
+
+/* ─── Task status row ─────────────────────────────────────────────────── */
+.content-header-left {
+    gap: .6rem;
+    padding: .1rem .2rem;
+    min-width: 0;                 /* allow truncation inside flex */
+}
+.content-header h2#current-task-name {
+    font-size: .92rem;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 60vw;              /* never push past the viewport */
+    letter-spacing: .01em;
+}
+.task-state-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--text-dim);
+    flex-shrink: 0;
+    box-shadow: 0 0 0 3px rgba(255,255,255,.03);
+    transition: all .25s var(--ux-ease);
+}
+.task-state-dot.running { background: var(--accent-orange); box-shadow: 0 0 10px var(--accent-orange); animation: uxPulse 1.2s infinite; }
+.task-state-dot.success { background: var(--accent-green);  box-shadow: 0 0 10px var(--accent-green); }
+.task-state-dot.error   { background: var(--accent-red);    box-shadow: 0 0 10px var(--accent-red); }
+.content-header .task-info { font-size: .72rem; font-variant: all-small-caps; letter-spacing:.05em; }
+@keyframes uxPulse { 0%,100% { opacity:1; } 50% { opacity:.4; } }
+
+/* ============================================================================
+   COMMAND BAR  —  larger, richer, with prompt chip + action group
+   ============================================================================ */
+.terminal-input-bar.cmd-bar {
+    align-items: center;
+    gap: .6rem;
+    padding: .55rem .7rem;
+    min-height: 60px;
+    background: linear-gradient(180deg, var(--bg-dark), var(--bg-card));
+    border-top: 1px solid var(--border);
+    position: relative;
+    transition: box-shadow .2s var(--ux-ease), border-color .2s var(--ux-ease);
+}
+.terminal-input-bar.cmd-bar::before {
+    content: "";
+    position: absolute; top: -1px; left: 0; right: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent-red), transparent);
+    opacity: 0; transition: opacity .2s var(--ux-ease);
+}
+.terminal-input-bar.cmd-bar:focus-within::before { opacity: .7; }
+.terminal-input-bar.cmd-bar:focus-within { box-shadow: inset 0 1px 0 rgba(239,68,68,.25); }
+
+.terminal-input-bar.cmd-bar .prompt-sign {
+    display: inline-flex; align-items: center;
+    padding: .5rem .7rem;
+    margin: 0;
+    font-size: .8rem;
+    font-weight: 700;
+    color: var(--accent-red);
+    background: rgba(239,68,68,.08);
+    border: 1px solid rgba(239,68,68,.25);
+    border-radius: var(--ux-radius-sm);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.kubectl-bar.cmd-bar .prompt-sign {
+    color: var(--accent-blue);
+    background: rgba(59,130,246,.08);
+    border-color: rgba(59,130,246,.25);
+}
+.prompt-caret { margin-left: 2px; opacity: .8; }
+
+.terminal-input-bar.cmd-bar input {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: .92rem;
+    padding: .7rem .5rem;
+    background: transparent;
+    letter-spacing: .01em;
+}
+.terminal-input-bar.cmd-bar input[type="password"] { letter-spacing: .25em; }
+
+.cmd-bar-actions { display: flex; align-items: center; gap: .4rem; flex-shrink: 0; }
+.cmd-icon-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px;
+    font-size: 1rem;
+    color: var(--text-dim);
+    background: var(--input-bg);
+    border: 1px solid var(--input-border);
+    border-radius: var(--ux-radius-sm);
+    cursor: pointer;
+    transition: all .15s var(--ux-ease);
+}
+.cmd-icon-btn:hover { color: var(--text); border-color: var(--accent-blue); transform: translateY(-1px); }
+.cmd-run-btn {
+    display: inline-flex; align-items: center; gap: .45rem;
+    padding: 0 1.1rem; height: 38px;
+    font-size: .8rem; font-weight: 700; letter-spacing: .04em;
+    color: #fff;
+    background: linear-gradient(135deg, var(--accent-red), #b91c1c);
+    border: none; border-radius: var(--ux-radius-sm);
+    cursor: pointer;
+    box-shadow: 0 2px 10px -2px rgba(239,68,68,.6);
+    transition: all .15s var(--ux-ease);
+}
+.cmd-run-btn:hover { filter: brightness(1.1); transform: translateY(-1px); box-shadow: 0 4px 16px -2px rgba(239,68,68,.7); }
+.cmd-run-btn:active { transform: translateY(0); }
+.kubectl-bar .cmd-run-btn { background: linear-gradient(135deg, var(--accent-blue), #1d4ed8); box-shadow: 0 2px 10px -2px rgba(59,130,246,.6); }
+.cmd-run-btn kbd {
+    font-family: inherit; font-size: .9em;
+    padding: 1px 5px; border-radius: 4px;
+    background: rgba(0,0,0,.25); border: 1px solid rgba(255,255,255,.15);
+}
+
+/* ─── Inline history dropdown ─────────────────────────────────────────── */
+.cmd-history-pop {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    right: .7rem;
+    width: min(520px, 70%);
+    max-height: 240px; overflow-y: auto;
+    background: var(--modal-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--ux-radius);
+    box-shadow: var(--ux-shadow-2);
+    z-index: 60; padding: 4px;
+}
+.cmd-history-pop .ch-empty { padding: .8rem; color: var(--text-dim); font-size: .8rem; text-align: center; }
+.cmd-history-item {
+    display: flex; align-items: center; gap: .5rem;
+    padding: .45rem .6rem;
+    font-family: 'JetBrains Mono', monospace; font-size: .8rem;
+    color: var(--text); border-radius: var(--ux-radius-sm);
+    cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cmd-history-item:hover, .cmd-history-item.active { background: var(--bg-card-hover); }
+.cmd-history-item .ch-idx { color: var(--text-dim); font-size: .7rem; }
+
+/* ============================================================================
+   TERMINAL  —  polish + floating toolbar
+   ============================================================================ */
+.terminal {
+    scroll-behavior: smooth;
+    background:
+        radial-gradient(1200px 400px at 100% -10%, rgba(239,68,68,.05), transparent 60%),
+        var(--terminal-bg);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.02);
+}
+.terminal::selection, .terminal ::selection { background: rgba(239,68,68,.3); }
+.terminal.wrap-off { white-space: pre; word-break: normal; }
+
+.terminal-container.tab-content { position: relative; }
+.term-toolbar {
+    position: absolute; top: 8px; right: 14px;
+    display: flex; gap: 4px;
+    opacity: 0; transform: translateY(-4px);
+    transition: all .18s var(--ux-ease);
+    z-index: 15;
+}
+.terminal-container.tab-content:hover .term-toolbar { opacity: 1; transform: translateY(0); }
+.term-tool-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 30px; height: 28px; padding: 0 7px;
+    font-size: .72rem; font-weight: 600;
+    color: var(--text-dim);
+    background: color-mix(in srgb, var(--bg-card) 85%, transparent);
+    backdrop-filter: blur(6px);
+    border: 1px solid var(--border);
+    border-radius: 6px; cursor: pointer;
+    transition: all .15s var(--ux-ease);
+}
+.term-tool-btn:hover { color: var(--text); border-color: var(--accent-blue); }
+.term-tool-btn.on { color: var(--accent-green); border-color: var(--accent-green); }
+
+/* "jump to latest" pill when autoscroll paused */
+.term-jump {
+    position: absolute; bottom: 74px; left: 50%; transform: translateX(-50%) translateY(6px);
+    padding: .35rem .8rem; font-size: .72rem; font-weight: 600;
+    color: #fff; background: var(--accent-blue);
+    border: none; border-radius: 999px; cursor: pointer;
+    box-shadow: var(--ux-shadow-1); opacity: 0; pointer-events: none;
+    transition: all .2s var(--ux-ease); z-index: 15;
+}
+.term-jump.show { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+
+/* ============================================================================
+   TOASTS
+   ============================================================================ */
+.uix-toasts {
+    position: fixed; right: 18px; bottom: 18px;
+    display: flex; flex-direction: column; gap: 10px;
+    z-index: 9999; pointer-events: none;
+}
+.uix-toast {
+    pointer-events: auto;
+    display: flex; align-items: center; gap: .6rem;
+    min-width: 240px; max-width: 380px;
+    padding: .7rem .9rem;
+    background: var(--modal-bg);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-blue);
+    border-radius: var(--ux-radius);
+    box-shadow: var(--ux-shadow-2);
+    color: var(--text); font-size: .82rem;
+    animation: uxToastIn .25s var(--ux-ease);
+}
+.uix-toast.success { border-left-color: var(--accent-green); }
+.uix-toast.error   { border-left-color: var(--accent-red); }
+.uix-toast.warn    { border-left-color: var(--accent-orange); }
+.uix-toast .ut-ico { font-size: 1rem; }
+.uix-toast.hide { animation: uxToastOut .25s var(--ux-ease) forwards; }
+@keyframes uxToastIn  { from { opacity:0; transform: translateX(30px);} to { opacity:1; transform:none; } }
+@keyframes uxToastOut { to { opacity:0; transform: translateX(30px); } }
+
+/* ============================================================================
+   COMMAND PALETTE  (Ctrl/Cmd+K)  &  SHORTCUTS modal
+   ============================================================================ */
+.uix-overlay {
+    position: fixed; inset: 0;
+    background: rgba(2,6,18,.6); backdrop-filter: blur(3px);
+    display: none; align-items: flex-start; justify-content: center;
+    z-index: 10000; padding-top: 12vh;
+}
+.uix-overlay.open { display: flex; animation: uxFade .15s var(--ux-ease); }
+@keyframes uxFade { from { opacity: 0; } to { opacity: 1; } }
+
+.uix-palette {
+    width: min(640px, 92vw);
+    background: var(--modal-bg);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--ux-shadow-2);
+    overflow: hidden;
+    animation: uxPop .18s var(--ux-ease);
+}
+@keyframes uxPop { from { transform: translateY(-12px) scale(.98); opacity:.6;} to { transform:none; opacity:1; } }
+.uix-palette-input {
+    width: 100%;
+    padding: 1rem 1.1rem;
+    font-size: 1rem;
+    color: var(--text);
+    background: transparent;
+    border: none; border-bottom: 1px solid var(--border);
+    outline: none;
+}
+.uix-palette-list { max-height: 52vh; overflow-y: auto; padding: 6px; }
+.uix-pal-item {
+    display: flex; align-items: center; gap: .7rem;
+    padding: .6rem .7rem; border-radius: var(--ux-radius-sm);
+    cursor: pointer; color: var(--text);
+}
+.uix-pal-item .pi-ico { width: 20px; text-align: center; font-size: 1rem; }
+.uix-pal-item .pi-sub { margin-left: auto; font-size: .68rem; color: var(--text-dim); }
+.uix-pal-item.active, .uix-pal-item:hover { background: color-mix(in srgb, var(--accent-blue) 18%, transparent); }
+.uix-pal-group { padding: .5rem .8rem .2rem; font-size: .6rem; letter-spacing: .14em; text-transform: uppercase; color: var(--text-dim); font-weight: 800; }
+.uix-pal-empty { padding: 1.4rem; text-align: center; color: var(--text-dim); font-size: .85rem; }
+kbd.uix-kbd {
+    font-family: 'JetBrains Mono', monospace; font-size: .68rem;
+    padding: 2px 6px; border-radius: 5px;
+    background: var(--bg-dark); border: 1px solid var(--border); color: var(--text-dim);
+}
+
+/* floating help button */
+.uix-help-fab {
+    position: fixed; left: 16px; bottom: 16px;
+    width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--bg-card); border: 1px solid var(--border);
+    color: var(--text-dim); cursor: pointer; z-index: 9000;
+    box-shadow: var(--ux-shadow-1); font-size: .9rem; font-weight: 700;
+    transition: all .15s var(--ux-ease);
+}
+.uix-help-fab:hover { color: var(--accent-blue); border-color: var(--accent-blue); transform: scale(1.08); }
+
+.uix-shortcuts-grid { padding: 1rem 1.2rem 1.3rem; display: grid; grid-template-columns: 1fr 1fr; gap: .55rem 1.5rem; }
+.uix-sc-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: .82rem; color: var(--text); }
+.uix-sc-row span { color: var(--text-dim); }
+.uix-modal-title { padding: .9rem 1.1rem; font-size: .95rem; font-weight: 700; border-bottom: 1px solid var(--border); display:flex; align-items:center; gap:.5rem; }
+
+/* ─── Scrollbars (global refinement) ──────────────────────────────────── */
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+*::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 6px; border: 2px solid var(--scrollbar-track); }
+*::-webkit-scrollbar-thumb:hover { background: #334155; }
+
+/* ─── Responsive: stack groups a touch tighter on small widths ────────── */
+@media (max-width: 1200px) {
+    .content-header h2#current-task-name { max-width: 40vw; }
+    .tab .tab-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+}

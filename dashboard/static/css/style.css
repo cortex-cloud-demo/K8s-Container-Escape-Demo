@@ -440,6 +440,7 @@ body {
 .step-actions {
     margin-top: 0.6rem;
     display: flex;
+    flex-wrap: wrap;
     gap: 0.4rem;
 }
 
