@@ -116,6 +116,8 @@ function updateStepStatus(taskName, status) {
         'GCP Terraform Plan': 'gcp-infra',
         'GCP Terraform Apply': 'gcp-infra',
         'Build & Push Image': 'build',
+        'Pipeline Build & Push': 'build',
+        'VCS Code Scan': null,
         'Deploy to EKS': 'deploy',
         'Undeploy from EKS': null,
         'Step 1: Spring4Shell RCE': 'rce',
@@ -143,6 +145,8 @@ function updateStepStatus(taskName, status) {
         'GCP Terraform Apply':      { id: 'gcp-infra-status',      ok: 'provisioned', run: 'applying...' },
         'GCP Terraform Destroy':    { id: 'gcp-infra-destroy-status', ok: 'destroyed', run: 'destroying...' },
         'Build & Push Image':       { id: 'build-status',          ok: 'built',       run: 'building...' },
+        'Pipeline Build & Push':    { id: 'pipeline-status',       ok: 'built',       run: 'building...' },
+        'VCS Code Scan':            { id: 'vcs-onboarding-status', ok: 'onboarded',   run: 'scanning...' },
         'Deploy to EKS':            { id: 'deploy-status',         ok: 'deployed',    run: 'deploying...' },
         'Step 1: Spring4Shell RCE': { id: 'rce-status',            ok: 'exploited',   run: 'running...' },
         'Step 2: Container Escape': { id: 'escape-status',         ok: 'escaped',     run: 'running...' },
@@ -1813,6 +1817,228 @@ function updateCortexStatus(status) {
     }
 }
 
+// ─── GitHub Pipeline (config + dispatch) ──────────────────────────────────────
+
+function updateGithubStatus(status) {
+    const el = document.getElementById('github-status');
+    if (!el) return;
+    if (status === 'connected') { el.textContent = 'connected'; el.style.color = '#22c55e'; }
+    else if (status === 'configured') { el.textContent = 'configured'; el.style.color = '#f97316'; }
+    else if (status === 'error') { el.textContent = 'error'; el.style.color = '#ef4444'; }
+    else { el.textContent = ''; }
+}
+
+function openGithubSettings() {
+    fetch('/api/credentials/github')
+        .then(r => r.json())
+        .then(data => {
+            document.getElementById('gh-repo').value = data.repo || data.default_repo || '';
+            document.getElementById('gh-ref').value = data.ref || '';
+            document.getElementById('gh-token').value = '';
+            document.getElementById('github-modal').classList.add('visible');
+        });
+}
+
+function closeGithubSettings() {
+    document.getElementById('github-modal').classList.remove('visible');
+}
+
+async function saveGithubCredentials() {
+    const payload = {
+        repo: document.getElementById('gh-repo').value.trim(),
+        ref: document.getElementById('gh-ref').value.trim(),
+    };
+    const token = document.getElementById('gh-token').value;
+    if (token) payload.token = token;
+    try {
+        const res = await fetch('/api/credentials/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+            closeGithubSettings();
+            updateGithubStatus('configured');
+            termWriteHeader('GitHub');
+            termWrite('GitHub pipeline settings saved.\n');
+            termWrite(`Repo: ${payload.repo || '(git remote default)'}\n`);
+            if (payload.ref) termWrite(`Ref:  ${payload.ref}\n`);
+        }
+    } catch (e) {
+        termWriteHeader('Error');
+        termWrite(`Failed to save GitHub settings: ${e.message}\n`);
+    }
+}
+
+async function testGithubCredentials() {
+    openTab('terminal');
+    termWriteHeader('Testing GitHub Token');
+    termWrite('Calling GitHub API...\n\n');
+    try {
+        const res = await fetch('/api/credentials/github/test', { method: 'POST' });
+        const data = await res.json();
+        if (data.status === 'ok') {
+            termWrite(`✓ Repo: ${data.repo}\n`);
+            termWrite(`  Default branch: ${data.default_branch}\n`);
+            termWrite(`  Private: ${data.private}\n`);
+            updateGithubStatus('connected');
+        } else {
+            termWrite(`ERROR: ${data.message}\n`);
+            updateGithubStatus('error');
+        }
+    } catch (e) {
+        termWrite(`Request failed: ${e.message}\n`);
+        updateGithubStatus('error');
+    }
+}
+
+// ─── Build pipeline (phase 3) ─────────────────────────────────────────────────
+
+function renderPipelineImage(data) {
+    const badge = document.getElementById('pipeline-status');
+    const panel = document.getElementById('pipeline-image-panel');
+    const st = (data && data.status) || 'idle';
+    if (badge) {
+        const map = {
+            idle:        ['', ''],
+            dispatching: ['dispatching...', '#f97316'],
+            running:     ['building...', '#f97316'],
+            success:     ['built', '#22c55e'],
+            error:       ['error', '#ef4444'],
+        };
+        const [txt, col] = map[st] || ['', ''];
+        badge.textContent = txt;
+        badge.style.color = col;
+    }
+    if (panel) {
+        if (data && data.image) {
+            document.getElementById('pipeline-image-ref').textContent = data.image;
+            document.getElementById('pipeline-image-tag').textContent = data.tag || '-';
+            const link = document.getElementById('pipeline-run-link');
+            if (data.run_url) { link.href = data.run_url; link.style.display = ''; }
+            else { link.style.display = 'none'; }
+            panel.style.display = '';
+        } else {
+            panel.style.display = 'none';
+        }
+    }
+    return st;
+}
+
+async function refreshPipelineStatus() {
+    try {
+        const res = await fetch('/api/pipeline/status');
+        const data = await res.json();
+        return renderPipelineImage(data);
+    } catch (e) {
+        return 'error';
+    }
+}
+
+async function dispatchPipeline() {
+    openTab('terminal');
+    const registry = (state.infraMode === 'gcp') ? 'Artifact Registry (GAR)' : 'ECR';
+    termWriteHeader(`Build Image via Pipeline → ${registry}`);
+    termWrite('Dispatching the GitHub Actions build pipeline...\n\n');
+    renderPipelineImage({ status: 'dispatching' });
+    try {
+        const res = await fetch('/api/pipeline/dispatch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (data.task_id) {
+            termWrite(`Workflow: ${data.workflow}\nRepo: ${data.repo}\n\n`);
+            startPolling(data.task_id);
+            const poll = setInterval(async () => {
+                const st = await refreshPipelineStatus();
+                if (st === 'success' || st === 'error') clearInterval(poll);
+            }, 3000);
+        } else {
+            termWrite(`ERROR: ${data.error || data.message || 'Unknown error'}\n`);
+            renderPipelineImage({ status: 'error' });
+        }
+    } catch (e) {
+        termWrite(`Request failed: ${e.message}\n`);
+        renderPipelineImage({ status: 'error' });
+    }
+}
+
+async function deployPipelineImage() {
+    openTab('terminal');
+    termWriteHeader('Deploy pipeline image (pinned by digest)');
+    try {
+        const res = await fetch('/api/pipeline/status');
+        const data = await res.json();
+        if (!data || !data.image) {
+            termWrite('No pipeline image available yet. Run "Trigger Pipeline" first.\n');
+            alert('No pipeline image yet — run "Trigger Pipeline" (phase 3) first.');
+            return;
+        }
+        termWrite(`Deploying image:\n  ${data.image}\n  (commit ${data.tag})\n\n`);
+        apiCall('/api/k8s/deploy', 'POST', { image: data.image });
+    } catch (e) {
+        termWrite(`Request failed: ${e.message}\n`);
+    }
+}
+
+// ─── VCS Onboarding (Code Security) ───────────────────────────────────────────
+
+async function testVcsOnboarding() {
+    openTab('terminal');
+    termWriteHeader('VCS Onboarding — Status Check');
+    const statusEl = document.getElementById('vcs-onboarding-status');
+    try {
+        const res = await fetch('/api/onboarding/vcs/status');
+        const data = await res.json();
+        termWrite(`Repo configured : ${data.repo || '(none)'}\n`);
+        termWrite(`Token configured: ${data.token_configured}\n`);
+        termWrite(`Cortex ready    : ${data.cortex_configured}\n\n`);
+        if (data.source_control_url) termWrite(`GitHub App install (one-time): ${data.source_control_url}\n`);
+        if (data.code_security_url) termWrite(`Code Security findings       : ${data.code_security_url}\n`);
+        if (data.repo_configured && data.cortex_configured) {
+            statusEl.textContent = 'ready';
+            statusEl.style.color = '#22c55e';
+        } else {
+            statusEl.textContent = 'incomplete';
+            statusEl.style.color = '#f97316';
+        }
+    } catch (e) {
+        termWrite(`Request failed: ${e.message}\n`);
+        statusEl.textContent = 'error';
+        statusEl.style.color = '#ef4444';
+    }
+}
+
+async function runVcsOnboarding() {
+    openTab('terminal');
+    termWriteHeader('VCS Onboarding — Cortex Code Security');
+    termWrite('Registering the repo in Code Security (cortexcli code scan)...\n\n');
+    const statusEl = document.getElementById('vcs-onboarding-status');
+    statusEl.textContent = 'running...';
+    statusEl.style.color = '#f97316';
+    try {
+        const res = await fetch('/api/onboarding/vcs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (data.task_id) {
+            startPolling(data.task_id);
+        } else {
+            termWrite(`ERROR: ${data.error || data.message || 'Unknown error'}\n`);
+            statusEl.textContent = 'error';
+            statusEl.style.color = '#ef4444';
+        }
+    } catch (e) {
+        termWrite(`Request failed: ${e.message}\n`);
+        statusEl.textContent = 'error';
+        statusEl.style.color = '#ef4444';
+    }
+}
+
 // ─── Actions ──────────────────────────────────────────────────────────────────
 
 // ─── Infrastructure ───────────────────────────────────────────────────────────
@@ -3419,6 +3645,14 @@ function applyInfraMode(mode) {
             : 'Docker build + push vuln app to ECR';
     }
 
+    // PIPELINE card description follows the registry of the active mode
+    const pipeDescEl = document.getElementById('pipeline-build-desc');
+    if (pipeDescEl) {
+        pipeDescEl.textContent = isGcp
+            ? 'Trigger GitHub Actions (GAR) → build, tag by commit, resolve digest'
+            : 'Trigger GitHub Actions (ECR) → build, tag by commit, resolve digest';
+    }
+
     // Mode badge in the MODE card status
     const statusEl = document.getElementById('infra-mode-status');
     if (statusEl) {
@@ -3774,6 +4008,14 @@ document.addEventListener('DOMContentLoaded', () => {
     fetch('/api/cortex/credentials').then(r => r.json()).then(data => {
         if (data.base_url) updateCortexConsoleLink(data.base_url);
     }).catch(() => {});
+
+    // GitHub pipeline settings badge
+    fetch('/api/credentials/github').then(r => r.json()).then(data => {
+        if (data && (data.repo || data.token)) updateGithubStatus('configured');
+    }).catch(() => {});
+
+    // Pipeline build status (phase 3) from the on-disk state file
+    refreshPipelineStatus();
 
     // Welcome message
     const el = document.getElementById('terminal-output');

@@ -31,6 +31,7 @@ ATTACK_DIR = os.path.join(PROJECT_ROOT, "attack")
 PLAYBOOK_DIR = os.path.join(PROJECT_ROOT, "playbook")
 KUBECONFIG_PATH = os.path.join(PROJECT_ROOT, "dashboard", ".kubeconfig")
 KUBECONFIG_BYOC_PATH = os.path.join(PROJECT_ROOT, "dashboard", ".kubeconfig-byoc")
+PIPELINE_IMAGE_FILE = os.path.join(PROJECT_ROOT, "dashboard", ".pipeline_image.json")
 
 # RKE2 mode defaults — must match terraform-rke2/variables.tf
 RKE2_PROJECT_NAME = "k8s-escape-demo-rke2"
@@ -79,9 +80,12 @@ def toolbox_cmd(command, cwd=None):
         if cwd:
             container_cwd = cwd.replace(PROJECT_ROOT, "/project")
             cmd = f"cd {container_cwd} && {cmd}"
-        # Pass AWS env vars into the container
+        # Pass AWS env vars into the container (and GITHUB_TOKEN for pipeline
+        # dispatch). Values are expanded by the host shell from the Popen env,
+        # so secrets are not embedded in the Python command string — same
+        # handling as the AWS secret key.
         env_flags = ""
-        for var in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_REGION"]:
+        for var in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_REGION", "GITHUB_TOKEN"]:
             env_flags += f' -e {var}="${{{var}}}"'
         # Map KUBECONFIG path to container path (BYOC-aware)
         env_flags += f' -e KUBECONFIG={active_kubeconfig_container_path()}'
@@ -162,9 +166,27 @@ gcp_credentials = {
     "service_account_json": "",
 }
 
+# In-memory store for GitHub settings (used to dispatch the build pipeline)
+github_settings = {
+    "token": "",   # fine-grained PAT (repo-scoped, Actions: read/write, Contents: read)
+    "repo": "",    # owner/repo — defaults to the git remote when empty
+    "ref": "",     # branch/ref to dispatch on — defaults to the repo default branch
+}
+
 # In-memory store for general app settings (persisted in .credentials.json)
 app_settings = {
     "infra_mode": "eks",    # "eks" | "rke2" | "gcp" | "byoc"
+}
+
+# Last image built by the pipeline (phase 3) — used by deploy (phase 4) and the
+# code-to-cloud pivot so runtime↔registry↔commit share the same digest.
+last_pipeline_image = {
+    "image": "",     # full ref, e.g. <registry>/vuln-app@sha256:<digest>
+    "digest": "",    # bare sha256 hex
+    "tag": "",       # commit SHA the pipeline built (head_sha of the run)
+    "run_id": "",
+    "run_url": "",
+    "status": "idle",  # idle | dispatching | running | success | error
 }
 
 
@@ -175,6 +197,7 @@ def save_credentials():
         "cortex": cortex_settings,
         "external_cluster": external_cluster,
         "gcp": gcp_credentials,
+        "github": github_settings,
         "app_settings": app_settings,
     }
     try:
@@ -199,6 +222,8 @@ def load_credentials():
             external_cluster.update(data["external_cluster"])
         if "gcp" in data:
             gcp_credentials.update(data["gcp"])
+        if "github" in data:
+            github_settings.update(data["github"])
         if "app_settings" in data:
             app_settings.update(data["app_settings"])
         print(f"Credentials loaded from {CREDENTIALS_FILE}")
@@ -248,6 +273,47 @@ def get_gcp_env():
     if gcp_credentials.get("region"):
         env["CLOUDSDK_COMPUTE_REGION"] = gcp_credentials["region"]
     return env
+
+
+def git_remote_slug():
+    """Return the 'owner/repo' slug from the local git remote, or '' on failure.
+
+    Normalizes both SSH (git@github.com:owner/repo.git) and HTTPS
+    (https://github.com/owner/repo.git) remotes. Used to default the GitHub
+    repo for pipeline dispatch and the code-to-cloud pivot links.
+    """
+    try:
+        raw = subprocess.check_output(
+            ["git", "config", "--get", "remote.origin.url"], cwd=PROJECT_ROOT, text=True
+        ).strip()
+    except Exception:
+        return ""
+    if raw.startswith("git@github.com:"):
+        raw = raw[len("git@github.com:"):]
+    raw = raw.replace("https://github.com/", "").replace("http://github.com/", "")
+    if raw.endswith(".git"):
+        raw = raw[:-4]
+    raw = raw.strip("/")
+    # Expect exactly owner/repo
+    parts = [p for p in raw.split("/") if p]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return ""
+
+
+def cortex_console_base():
+    """Derive the Cortex console base URL from the configured API base URL.
+
+    Strips the 'api-' prefix (api-tenant.xdr... → tenant.xdr...). Returns '' when
+    no base URL is configured.
+    """
+    tenant_url = (cortex_settings.get("base_url") or "").strip()
+    if not tenant_url:
+        return ""
+    u = tenant_url.replace("https://", "").replace("http://", "").rstrip("/")
+    if u.startswith("api-"):
+        u = u[len("api-"):]
+    return "https://" + u
 
 
 def tf_var_region():
@@ -743,6 +809,73 @@ def test_gcp_credentials():
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")[:300]
         return jsonify({"status": "error", "message": f"GCP API error {e.code}: {body}"}), 400
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+# ─── GitHub (pipeline dispatch) ────────────────────────────────────────────
+
+
+@app.route("/api/credentials/github", methods=["GET"])
+def get_github_credentials():
+    """Return GitHub settings (masked token) + the git-remote default repo."""
+    masked = dict(github_settings)
+    if masked.get("token"):
+        masked["token"] = "****" + masked["token"][-4:]
+    masked["default_repo"] = git_remote_slug()
+    return jsonify(masked)
+
+
+@app.route("/api/credentials/github", methods=["POST"])
+def set_github_credentials():
+    """Set GitHub repo / ref / token used to dispatch the build pipeline."""
+    data = request.json or {}
+    if "repo" in data:
+        github_settings["repo"] = (data["repo"] or "").strip()
+    if "ref" in data:
+        github_settings["ref"] = (data["ref"] or "").strip()
+    if data.get("token"):
+        # Strip non-ASCII chars that may come from copy/paste
+        github_settings["token"] = (
+            data["token"].encode("ascii", errors="ignore").decode("ascii").strip()
+        )
+    save_credentials()
+    return jsonify({"status": "ok"})
+
+
+@app.route("/api/credentials/github/test", methods=["POST"])
+def test_github_credentials():
+    """Validate the GitHub token + repo by calling GET /repos/<owner>/<repo>."""
+    token = github_settings.get("token", "")
+    repo = github_settings.get("repo", "") or git_remote_slug()
+    if not token:
+        return jsonify({"status": "error", "message": "No GitHub token configured."}), 400
+    if not repo:
+        return jsonify({"status": "error", "message": "No repo configured and no git remote found."}), 400
+
+    ssl_ctx = ssl.create_default_context()
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "k8s-escape-demo-dashboard",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15, context=ssl_ctx) as resp:
+            info = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return jsonify({
+            "status": "ok",
+            "repo": info.get("full_name", repo),
+            "default_branch": info.get("default_branch", ""),
+            "private": info.get("private"),
+        })
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")[:300]
+        hint = " (check the token has access to this repo)" if e.code in (401, 403, 404) else ""
+        return jsonify({"status": "error", "message": f"GitHub API {e.code}: {body}{hint}"}), 400
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -3530,6 +3663,14 @@ def code_to_cloud_pivot():
     raw_digest = (request.args.get("image_digest") or "").strip()
     raw_image_name = (request.args.get("image_name") or "").strip()
 
+    # Prefer the image actually built by the pipeline (exact runtime↔registry↔
+    # commit identity). Falls back to the request args / local git HEAD.
+    pipeline_img = read_pipeline_image()
+    if not raw_digest and pipeline_img.get("digest"):
+        raw_digest = pipeline_img["digest"]
+    if not raw_image_name and pipeline_img.get("image"):
+        raw_image_name = pipeline_img["image"]
+
     # Normalize digest to bare 64-char hex
     s = raw_digest
     if "@sha256:" in s:
@@ -3539,13 +3680,15 @@ def code_to_cloud_pivot():
     m = re.search(r"[a-fA-F0-9]{64}", s)
     digest_hex = m.group(0).lower() if m else ""
 
-    # Defaults from local git
-    try:
-        commit_sha = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, text=True
-        ).strip()
-    except Exception:
-        commit_sha = "main"
+    # Commit: prefer the pipeline build commit, else local git HEAD.
+    commit_sha = (pipeline_img.get("tag") or "").strip()
+    if not commit_sha:
+        try:
+            commit_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, text=True
+            ).strip()
+        except Exception:
+            commit_sha = "main"
     try:
         raw_remote = subprocess.check_output(
             ["git", "config", "--get", "remote.origin.url"], cwd=PROJECT_ROOT, text=True
@@ -5035,6 +5178,273 @@ echo "Click 'Test' to verify the connection."
         use_toolbox=True,
     )
     return jsonify({"status": "ok", "task_id": task_id, "template_url": template_url})
+
+
+# ─── VCS Onboarding (Code Security) ─────────────────────────────────────────
+
+
+@app.route("/api/onboarding/vcs/status", methods=["GET"])
+def onboarding_vcs_status():
+    """Pragmatic VCS status: repo configured + console links to guide the
+    one-time GitHub App install in Cortex Source Control.
+
+    Full VCS onboarding (GitHub App install) is a browser OAuth flow and cannot
+    be done headlessly — the dashboard verifies config and guides the operator.
+    """
+    repo = github_settings.get("repo", "") or git_remote_slug()
+    console_base = cortex_console_base()
+    source_control_url = (console_base + "/settings/data-sources") if console_base else ""
+    code_security_url = ""
+    if console_base and repo:
+        safe = f"https://github.com/{repo}".replace(":", "%3A").replace("/", "%2F")
+        code_security_url = console_base + "/cloud-security/code-security/repositories?filter=url:" + safe
+    elif console_base:
+        code_security_url = console_base + "/cloud-security/code-security"
+    return jsonify({
+        "status": "ok",
+        "repo": repo,
+        "repo_configured": bool(repo),
+        "token_configured": bool(github_settings.get("token")),
+        "cortex_configured": bool(cortex_settings.get("api_key")),
+        "source_control_url": source_control_url,
+        "code_security_url": code_security_url,
+    })
+
+
+@app.route("/api/onboarding/vcs", methods=["POST"])
+def onboarding_vcs():
+    """Register / refresh the repo in Cortex Code Security via `cortexcli code
+    scan --repo-id`. Mirrors the bootstrap used by cortex_iac_scan()."""
+    if not cortex_settings.get("api_key"):
+        return jsonify({"error": "Cortex API not configured — open Settings > Cortex > Configure."}), 400
+
+    repo_id = github_settings.get("repo", "") or git_remote_slug() or "cortex-cloud-demo/K8s-Container-Escape-Demo"
+
+    cmd = """
+echo "=================================================="
+echo "  VCS Onboarding — Cortex Code Security"
+echo "=================================================="
+echo "  Repo:  """ + repo_id + """
+"
+echo ""
+
+# Bootstrap cortexcli from the tenant if missing (same as AppSec scan)
+if ! command -v cortexcli > /dev/null 2>&1; then
+    echo "[*] cortexcli not found. Downloading from Cortex tenant..."
+    ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+    SIGNED_URL=$(curl -sk \\
+        "$CORTEX_API_URL/public_api/v1/unified-cli/releases/download-link?os=linux&architecture=${ARCH}" \\
+        -H "x-xdr-auth-id: $CORTEX_API_KEY_ID" \\
+        -H "Authorization: $CORTEX_API_KEY" | jq -r ".signed_url" 2>/dev/null)
+    if [ -n "$SIGNED_URL" ] && [ "$SIGNED_URL" != "null" ]; then
+        curl -sk -o /usr/local/bin/cortexcli "$SIGNED_URL" && chmod +x /usr/local/bin/cortexcli
+        echo "[OK] cortexcli installed: $(cortexcli --version 2>/dev/null)"
+    else
+        echo "[!] Failed to get cortexcli download link."; exit 1
+    fi
+fi
+
+echo "==> Registering repo in Code Security (cortexcli code scan)"
+cortexcli \\
+    --api-base-url "$CORTEX_API_URL" \\
+    --api-key "$CORTEX_API_KEY" \\
+    --api-key-id "$CORTEX_API_KEY_ID" \\
+    code scan \\
+    --directory . \\
+    --repo-id """ + repo_id + """ 2>&1 || true
+
+echo ""
+echo "=================================================="
+echo "  [OK] Repo scanned. To enable PR/commit provenance,"
+echo "  install the GitHub App once in the Cortex console"
+echo "  (Settings > Data Sources > Source Control)."
+echo "=================================================="
+"""
+    task_id = create_task("VCS Code Scan", cmd, use_toolbox=True)
+    return jsonify({"status": "ok", "task_id": task_id, "repo": repo_id})
+
+
+# ─── Build pipeline dispatch (phase 3) ──────────────────────────────────────
+
+
+def read_pipeline_image():
+    """Return the last pipeline image state, preferring the on-disk file written
+    by the dispatch task (survives across the async task boundary)."""
+    if os.path.isfile(PIPELINE_IMAGE_FILE):
+        try:
+            with open(PIPELINE_IMAGE_FILE, "r") as f:
+                data = json.load(f)
+            last_pipeline_image.update({k: data.get(k, last_pipeline_image.get(k, "")) for k in last_pipeline_image})
+        except Exception:
+            pass
+    return dict(last_pipeline_image)
+
+
+@app.route("/api/pipeline/status", methods=["GET"])
+def pipeline_status():
+    return jsonify(read_pipeline_image())
+
+
+@app.route("/api/pipeline/dispatch", methods=["POST"])
+def pipeline_dispatch():
+    """Trigger the GitHub Actions build pipeline (manual-input workflow), poll
+    the run to completion, then resolve the resulting image digest from the
+    registry. Writes progress to PIPELINE_IMAGE_FILE for /api/pipeline/status."""
+    mode = (app_settings.get("infra_mode") or "eks").lower()
+    token = github_settings.get("token", "")
+    repo = github_settings.get("repo", "") or git_remote_slug()
+    ref = github_settings.get("ref", "")
+
+    if not token:
+        return jsonify({"error": "No GitHub token — open Settings > GitHub > Configure."}), 400
+    if not repo:
+        return jsonify({"error": "No repo configured and no git remote found."}), 400
+    if mode not in ("eks", "gcp"):
+        return jsonify({"error": f"Pipeline dispatch supports EKS (ECR) and GCP (GAR) modes, not '{mode}'."}), 400
+
+    # Resolve registry coordinates from terraform outputs.
+    if mode == "eks":
+        aenv = os.environ.copy(); aenv.update(get_aws_env())
+        ecr_uri = tf_output(TERRAFORM_DIR, "ecr_repository_url", aenv)
+        if not ecr_uri:
+            return jsonify({"error": "Cannot resolve ECR repository URI. Run INFRA > Apply first."}), 400
+        ecr_repo_name = ecr_uri.split("/", 1)[1] if "/" in ecr_uri else ecr_uri
+        workflow_file = "02-ecr-manual-build-push-image.yml"
+        region = aws_credentials.get("aws_region") or "eu-west-3"
+        prelude = (
+            f'REPO="{repo}"\nREF="{ref}"\nWORKFLOW="{workflow_file}"\nMODE="eks"\n'
+            f'ECR_URI="{ecr_uri}"\nECR_REPO_NAME="{ecr_repo_name}"\nAWS_REGION="{region}"\n'
+            f'AR_URL=""\nOUT_FILE="{PIPELINE_IMAGE_FILE}"\n'
+        )
+    else:  # gcp
+        genv = os.environ.copy(); genv.update(get_gcp_env())
+        ar_url = tf_output(TERRAFORM_GCP_DIR, "artifact_registry_url", genv)
+        gar_repo = tf_output(TERRAFORM_GCP_DIR, "artifact_registry_repository_id", genv) or "k8s-escape-demo-vuln-app"
+        project = gcp_credentials.get("project_id", "")
+        location = gcp_credentials.get("region") or "europe-west1"
+        if not ar_url:
+            if not project:
+                return jsonify({"error": "Cannot resolve Artifact Registry. Run INFRA > Apply first."}), 400
+            ar_url = f"{location}-docker.pkg.dev/{project}/{gar_repo}"
+        workflow_file = "02-gcp-manual-build-push-image.yml"
+        prelude = (
+            f'REPO="{repo}"\nREF="{ref}"\nWORKFLOW="{workflow_file}"\nMODE="gcp"\n'
+            f'ECR_URI=""\nECR_REPO_NAME=""\nAWS_REGION=""\n'
+            f'AR_URL="{ar_url}"\nGAR_LOCATION="{location}"\nGCP_PROJECT="{project}"\nGAR_REPO="{gar_repo}"\n'
+            f'OUT_FILE="{PIPELINE_IMAGE_FILE}"\n'
+        )
+
+    body = r'''
+set -uo pipefail
+API="https://api.github.com"
+ghapi() { curl -s -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: k8s-escape-demo" "$@"; }
+write_state() { jq -n --arg image "$1" --arg digest "$2" --arg tag "$3" --arg run_id "$4" --arg run_url "$5" --arg status "$6" '{image:$image,digest:$digest,tag:$tag,run_id:$run_id,run_url:$run_url,status:$status}' > "$OUT_FILE" 2>/dev/null || true; }
+
+if [ -z "${GITHUB_TOKEN:-}" ]; then echo "FAILED: GITHUB_TOKEN not set in toolbox."; exit 1; fi
+
+if [ -z "$REF" ]; then
+  REF=$(ghapi "$API/repos/$REPO" | jq -r '.default_branch // "main"')
+fi
+echo "==> Repo=$REPO  Ref=$REF  Workflow=$WORKFLOW  Mode=$MODE"
+write_state "" "" "" "" "" "dispatching"
+
+# Build workflow inputs
+if [ "$MODE" = "eks" ]; then
+  INPUTS=$(jq -n --arg uri "$ECR_URI" --arg region "$AWS_REGION" --arg ak "${AWS_ACCESS_KEY_ID:-}" --arg sk "${AWS_SECRET_ACCESS_KEY:-}" \
+    '{ecr_repository_uri:$uri, aws_region:$region, aws_access_key_id:$ak, aws_secret_access_key:$sk, image_tag:""}')
+else
+  SA_KEY=$(cat /tmp/.gcp_sa.json 2>/dev/null || echo "")
+  if [ -z "$SA_KEY" ]; then echo "FAILED: GCP service account JSON not available in toolbox."; write_state "" "" "" "" "" "error"; exit 1; fi
+  INPUTS=$(jq -n --arg loc "$GAR_LOCATION" --arg proj "$GCP_PROJECT" --arg repo "$GAR_REPO" --arg key "$SA_KEY" \
+    '{gar_location:$loc, gcp_project_id:$proj, gar_repository:$repo, gcp_sa_key:$key, image_tag:""}')
+fi
+PAYLOAD=$(jq -n --arg ref "$REF" --argjson inputs "$INPUTS" '{ref:$ref, inputs:$inputs}')
+
+DISPATCH_EPOCH=$(date -u +%s)
+echo "==> Dispatching workflow..."
+HTTP=$(curl -s -o /tmp/disp.out -w "%{http_code}" -X POST \
+  -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: k8s-escape-demo" \
+  "$API/repos/$REPO/actions/workflows/$WORKFLOW/dispatches" -d "$PAYLOAD")
+if [ "$HTTP" != "204" ]; then
+  echo "FAILED: dispatch HTTP $HTTP"; cat /tmp/disp.out 2>/dev/null
+  echo "Hint: the workflow file must exist on the repo's DEFAULT branch, and the token needs Actions: read/write."
+  write_state "" "" "" "" "" "error"; exit 1
+fi
+echo "    dispatch accepted (204)."
+
+echo "==> Locating workflow run..."
+RID=""; RUN_URL=""
+for i in $(seq 1 30); do
+  R=$(ghapi "$API/repos/$REPO/actions/workflows/$WORKFLOW/runs?branch=$REF&event=workflow_dispatch&per_page=1")
+  CID=$(echo "$R" | jq -r '.workflow_runs[0].id // empty')
+  CCREATED=$(echo "$R" | jq -r '.workflow_runs[0].created_at // empty')
+  if [ -n "$CID" ] && [ -n "$CCREATED" ]; then
+    CEPOCH=$(date -u -d "$CCREATED" +%s 2>/dev/null || echo 0)
+    if [ "$CEPOCH" -ge "$((DISPATCH_EPOCH - 60))" ]; then
+      RID="$CID"; RUN_URL=$(echo "$R" | jq -r '.workflow_runs[0].html_url // empty'); break
+    fi
+  fi
+  sleep 5
+done
+if [ -z "$RID" ]; then echo "FAILED: could not find the dispatched run."; write_state "" "" "" "" "" "error"; exit 1; fi
+echo "    run id=$RID  url=$RUN_URL"
+write_state "" "" "" "$RID" "$RUN_URL" "running"
+
+echo "==> Waiting for the run to complete (up to ~20 min)..."
+STATUS=""; CONCL=""; SHA=""
+for i in $(seq 1 120); do
+  RUN=$(ghapi "$API/repos/$REPO/actions/runs/$RID")
+  STATUS=$(echo "$RUN" | jq -r '.status // empty')
+  CONCL=$(echo "$RUN" | jq -r '.conclusion // empty')
+  SHA=$(echo "$RUN" | jq -r '.head_sha // empty')
+  echo "    [$i] status=$STATUS conclusion=$CONCL"
+  [ "$STATUS" = "completed" ] && break
+  sleep 10
+done
+if [ "$CONCL" != "success" ]; then
+  echo "FAILED: run finished with conclusion=$CONCL (see $RUN_URL)"; write_state "" "" "$SHA" "$RID" "$RUN_URL" "error"; exit 1
+fi
+echo "    build succeeded (commit $SHA)."
+
+echo "==> Resolving image digest from registry..."
+DIGEST=""
+if [ "$MODE" = "eks" ]; then
+  DIGEST=$(aws ecr describe-images --repository-name "$ECR_REPO_NAME" --image-ids imageTag="$SHA" --region "$AWS_REGION" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null)
+  IMAGE="$ECR_URI@$DIGEST"
+else
+  gcloud auth activate-service-account --key-file="${GOOGLE_APPLICATION_CREDENTIALS:-/tmp/.gcp_sa.json}" --project="$GCP_PROJECT" >/dev/null 2>&1 || true
+  DIGEST=$(gcloud artifacts docker images describe "$AR_URL/vuln-app:$SHA" --format='value(image_summary.digest)' 2>/dev/null)
+  IMAGE="$AR_URL/vuln-app@$DIGEST"
+fi
+if [ -z "$DIGEST" ] || [ "$DIGEST" = "None" ]; then
+  echo "FAILED: could not resolve image digest for tag $SHA."; write_state "" "" "$SHA" "$RID" "$RUN_URL" "error"; exit 1
+fi
+DIGEST_HEX=$(echo "$DIGEST" | sed 's/^sha256://')
+echo ""
+echo "=================================================="
+echo "  [OK] Pipeline build complete"
+echo "  Image : $IMAGE"
+echo "  Commit: $SHA"
+echo "=================================================="
+write_state "$IMAGE" "$DIGEST_HEX" "$SHA" "$RID" "$RUN_URL" "success"
+'''
+
+    # Reset on-disk state and set dispatching immediately so the UI reflects it.
+    last_pipeline_image.update({"image": "", "digest": "", "tag": "", "run_id": "", "run_url": "", "status": "dispatching"})
+    try:
+        with open(PIPELINE_IMAGE_FILE, "w") as f:
+            json.dump(last_pipeline_image, f)
+    except Exception:
+        pass
+
+    task_id = create_task(
+        "Pipeline Build & Push",
+        prelude + body,
+        env_extra={"GITHUB_TOKEN": token},
+        use_toolbox=True,
+    )
+    return jsonify({"status": "ok", "task_id": task_id, "workflow": workflow_file, "repo": repo})
 
 
 @app.route("/api/tasks/<task_id>", methods=["GET"])

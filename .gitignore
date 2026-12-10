@@ -12,8 +12,10 @@
 dashboard/.kubeconfig*
 dashboard/.venv/
 dashboard/.credentials.json
+dashboard/.pipeline_image.json
 # gke-gcloud-auth-plugin exec-credential cache: holds a live ya29. OAuth token
 dashboard/gke_gcloud_auth_plugin_cache
 **/gke_gcloud_auth_plugin_cache
 **/__pycache__/
 **/*.pyc
+K8s-Container-Escape-Film/
