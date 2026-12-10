@@ -3483,6 +3483,60 @@ async function runGcpOnboarding() {
     }
 }
 
+// ─── Re-align capabilities (edit_instance on an existing instance) ─────────────
+
+async function _realignOnboarding(provider, endpoint, statusId, header) {
+    openTab('terminal');
+    termWriteHeader(header);
+    termWrite(`Re-aligning ${provider} to the full capability set (Automation, Kubernetes Security, …)...\n\n`);
+    const statusEl = document.getElementById(statusId);
+    statusEl.textContent = 'realigning...';
+    statusEl.style.color = '#f97316';
+    try {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (data.task_id) {
+            termWrite(`Instance: ${data.instance_id || '(resolved)'}\n\n`);
+            startPolling(data.task_id);
+            const poll = setInterval(async () => {
+                try {
+                    const tr = await fetch(`/api/tasks/${data.task_id}`);
+                    const task = await tr.json();
+                    if (task.status === 'success') {
+                        clearInterval(poll);
+                        statusEl.textContent = 'realigned';
+                        statusEl.style.color = '#22c55e';
+                    } else if (task.status === 'error') {
+                        clearInterval(poll);
+                        statusEl.textContent = 'error';
+                        statusEl.style.color = '#ef4444';
+                    }
+                } catch (e) { clearInterval(poll); }
+            }, 2000);
+        } else {
+            termWrite(`ERROR: ${data.message || data.error || 'Unknown error'}\n`);
+            statusEl.textContent = 'error';
+            statusEl.style.color = '#ef4444';
+        }
+    } catch (e) {
+        termWrite(`Request failed: ${e.message}\n`);
+        statusEl.textContent = 'error';
+        statusEl.style.color = '#ef4444';
+    }
+}
+
+function realignAwsOnboarding() {
+    _realignOnboarding('AWS', '/api/onboarding/aws/realign', 'onboarding-status', 'AWS Re-align — Cortex Capabilities');
+}
+
+function realignGcpOnboarding() {
+    _realignOnboarding('GCP', '/api/onboarding/gcp/realign', 'gcp-onboarding-status', 'GCP Re-align — Cortex Capabilities');
+}
+
 function openByocSettings() {
     document.getElementById('byoc-modal').classList.add('visible');
     // Load current settings

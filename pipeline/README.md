@@ -57,6 +57,29 @@ Dans **Settings → GitHub Pipeline → Configure** :
   - **Actions : Read and write** (dispatcher + lire les runs)
   - **Contents : Read** (checkout)
 
+#### Créer le token (pas à pas)
+
+> Le dashboard affiche aussi ces étapes sous le champ *Token* (bloc **🔑 How to create the token**).
+
+1. Ouvrir **https://github.com/settings/personal-access-tokens/new**
+   *(Settings → Developer settings → Fine-grained tokens → Generate new token)*.
+2. **Token name** : ex. `k8s-escape-demo-pipeline`.
+3. **Resource owner** : l'org/utilisateur **propriétaire du repo** (ex. `cortex-cloud-demo`).
+4. **Expiration** : courte (ex. 7 jours) — c'est un token de démo.
+5. **Repository access** : *Only select repositories* → sélectionner `K8s-Container-Escape-Demo`.
+6. **Permissions → Repository permissions** :
+   | Permission | Niveau |
+   |---|---|
+   | **Actions** | Read and write |
+   | **Contents** | Read-only |
+   | *Metadata* | Read-only *(ajouté automatiquement)* |
+7. **Generate token** → copier la valeur `github_pat_…` → la coller dans le champ *Token* du dashboard.
+
+> [!NOTE]
+> Sur un repo appartenant à une **organisation**, un admin peut devoir **approuver** le
+> token fine-grained (Organization settings → Personal access tokens) avant qu'il
+> fonctionne. Vérifie avec le bouton **Test** du dashboard (doit afficher `default branch`).
+
 > [!IMPORTANT]
 > `workflow_dispatch` via l'API ne fonctionne que si le fichier workflow existe sur la
 > **branche par défaut** du repo. Assure-toi que `.github/workflows/02-ecr-manual-build-push-image.yml`

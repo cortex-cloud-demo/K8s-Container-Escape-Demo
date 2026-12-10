@@ -3259,7 +3259,7 @@ def cortex_upload_playbook_zip(api_path, yaml_path):
         return {"status": "error", "message": str(e)}, 500
 
 
-def cortex_json_request(api_path, json_data, method="POST"):
+def cortex_json_request(api_path, json_data, method="POST", timeout=30):
     """Send a JSON request to Cortex API."""
     base_url = cortex_settings["base_url"]
     api_key = cortex_settings["api_key"]
@@ -3286,7 +3286,7 @@ def cortex_json_request(api_path, json_data, method="POST"):
 
     try:
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=30, context=ssl_ctx) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
             resp_body = resp.read().decode("utf-8", errors="replace")
             return {
                 "status": "ok",
@@ -4693,6 +4693,139 @@ def security_posture():
     return jsonify(posture)
 
 
+# ─── Cloud onboarding shared helpers (onboard + re-align) ───────────────────
+
+
+def cortex_additional_capabilities(provider):
+    """Full set of security capabilities enabled for the demo (all features).
+
+    provider: 'AWS' | 'GCP'. Differs only by the registry type.
+    """
+    caps = {
+        "xsiam_analytics": True,
+        "data_security_posture_management": True,
+        "registry_scanning": True,
+        "registry_scanning_options": {"type": "ECR" if provider == "AWS" else "GCR"},
+        "serverless_scanning": True,
+        "agentless_disk_scanning": True,
+        "kubernetes_security": True,
+        # Automation (remediation). automation_log_level is REQUIRED when
+        # automation is true — valid values: OFF | Debug | Verbose.
+        "automation": True,
+        "automation_log_level": "OFF",
+    }
+    return caps
+
+
+def cortex_collection_configuration(provider):
+    """Audit-logs collection config. AWS additionally requires data_events."""
+    audit = {"enabled": True, "collection_method": "AUTOMATED"}
+    if provider == "AWS":
+        audit["data_events"] = True
+    return {"audit_logs": audit}
+
+
+def cortex_find_instance_id(provider, cloud_account_id):
+    """Return (instance_id, instance_name) of the onboarded account/project, or (None, None).
+
+    Mirrors the lookup used by the onboarding status endpoints: list instances for
+    the provider, then match the account/project via get_accounts.
+    """
+    list_payload = {
+        "request_data": {
+            "filter_data": {
+                "sort": [{"FIELD": "STATUS", "ORDER": "DESC"}],
+                "paging": {"from": 0, "to": 50},
+                "filter": {"AND": [
+                    {"SEARCH_FIELD": "CLOUD_PROVIDER", "SEARCH_TYPE": "EQ", "SEARCH_VALUE": provider}
+                ]},
+            }
+        }
+    }
+    list_result, code = cortex_json_request("/public_api/v1/cloud_onboarding/get_instances", list_payload)
+    if code != 200:
+        return None, None
+    try:
+        instances = json.loads(list_result.get("response", "{}")).get("reply", {}).get("DATA", [])
+    except Exception:
+        return None, None
+    for inst in instances:
+        inst_id = inst.get("instance_id", "")
+        if not inst_id:
+            continue
+        acc_payload = {
+            "request_data": {
+                "instance_id": inst_id,
+                "filter_data": {
+                    "paging": {"from": 0, "to": 50},
+                    "filter": {"AND": [
+                        {"SEARCH_FIELD": "CLOUD_ACCOUNT_ID", "SEARCH_TYPE": "EQ", "SEARCH_VALUE": cloud_account_id}
+                    ]},
+                },
+            }
+        }
+        acc_result, acc_code = cortex_json_request("/public_api/v1/cloud_onboarding/get_accounts", acc_payload)
+        if acc_code != 200:
+            continue
+        try:
+            accounts = json.loads(acc_result.get("response", "{}")).get("reply", {}).get("DATA", [])
+        except Exception:
+            continue
+        if accounts:
+            return inst_id, inst.get("instance_name", "")
+    return None, None
+
+
+def cortex_managed_outpost_id(provider, partition="COMMERCIAL"):
+    """Return the MANAGED outpost id (scan_env_id) for a provider/partition, or ''."""
+    payload = {"request_data": {"filter_data": {"paging": {"from": 0, "to": 100}}}}
+    result, code = cortex_json_request("/public_api/v1/cloud_onboarding/get_outposts", payload)
+    if code != 200:
+        return ""
+    try:
+        data = json.loads(result.get("response", "{}")).get("reply", {}).get("DATA", [])
+    except Exception:
+        return ""
+    for o in data:
+        if (o.get("type") == "MANAGED" and o.get("cloud_provider") == provider
+                and o.get("cloud_partition", "COMMERCIAL") == partition):
+            return o.get("outpost_id", "")
+    return ""
+
+
+def cortex_edit_instance_template(provider, instance_id, scan_env_id, instance_name):
+    """Call edit_instance with the full capability set. Returns (template_url,
+    tracking_guid, error_json, status_code). On success error_json is None."""
+    payload = {
+        "request_data": {
+            "id": instance_id,
+            "scan_env_id": scan_env_id,
+            "instance_name": instance_name,
+            "cloud_provider": provider,
+            "custom_resources_tags": [],
+            "scope_modifications": {"regions": {"enabled": False}},
+            "additional_capabilities": cortex_additional_capabilities(provider),
+            "collection_configuration": cortex_collection_configuration(provider),
+        }
+    }
+    # edit_instance is heavy on the Cortex side (it recomputes a full template);
+    # the default 30s is not enough and times out. Give it a generous window.
+    result, code = cortex_json_request("/public_api/v1/cloud_onboarding/edit_instance", payload, timeout=180)
+    if code != 200:
+        return "", "", result, code
+    try:
+        reply = json.loads(result.get("response", "{}")).get("reply", {})
+        automated = reply.get("automated", {}) or {}
+        manual = reply.get("manual", {}) or {}
+        template_url = automated.get("link") or manual.get("TF/ARM") or manual.get("TF") or ""
+        tracking_guid = automated.get("tracking_guid") or ""
+    except Exception as e:
+        return "", "", {"status": "error", "message": f"Failed to parse edit_instance response: {e}"}, 500
+    if not template_url:
+        return "", "", {"status": "error", "message": "edit_instance returned no template link. The instance may have no pending changes."}, 500
+    return template_url, tracking_guid, None, 200
+
+
 @app.route("/api/onboarding/aws/status", methods=["GET"])
 def onboarding_aws_status():
     """Check if the current AWS account is already onboarded in Cortex Cloud."""
@@ -4815,25 +4948,11 @@ def onboarding_aws():
             "cloud_provider": "AWS",
             "cloud_partition": "COMMERCIAL",
             "custom_resources_tags": [],
-            "collection_configuration": {
-                "audit_logs": {
-                    "enabled": True,
-                    "collection_method": "AUTOMATED",
-                    "data_events": True,
-                }
-            },
+            "collection_configuration": cortex_collection_configuration("AWS"),
             "scope_modifications": {
                 "regions": {"enabled": False},
             },
-            "additional_capabilities": {
-                "xsiam_analytics": True,
-                "data_security_posture_management": True,
-                "registry_scanning": True,
-                "registry_scanning_options": {"type": "ECR"},
-                "serverless_scanning": True,
-                "agentless_disk_scanning": True,
-                "kubernetes_security": True,
-            },
+            "additional_capabilities": cortex_additional_capabilities("AWS"),
         }
     }
 
@@ -4914,6 +5033,102 @@ aws cloudformation describe-stacks \\
         use_toolbox=True,
     )
     return jsonify({"status": "ok", "task_id": task_id})
+
+
+@app.route("/api/onboarding/aws/realign", methods=["POST"])
+def onboarding_aws_realign():
+    """Re-align an EXISTING AWS instance to the full capability set via
+    edit_instance, then UPDATE the CloudFormation stack."""
+    if not cortex_settings.get("api_key"):
+        return jsonify({"status": "error", "message": "Cortex credentials not configured."}), 400
+
+    env = os.environ.copy()
+    env.update(get_aws_env())
+    region = aws_credentials.get("aws_region") or "eu-west-3"
+    try:
+        sts = subprocess.run(
+            toolbox_cmd("aws sts get-caller-identity --output json"),
+            shell=True, capture_output=True, text=True, env=env,
+        )
+        if sts.returncode != 0:
+            return jsonify({"status": "error", "message": f"AWS STS failed: {sts.stderr.strip()}"}), 400
+        account_id = json.loads(sts.stdout).get("Account", "")
+    except Exception as e:
+        return jsonify({"status": "error", "message": f"Failed to get AWS identity: {e}"}), 500
+
+    instance_id, instance_name = cortex_find_instance_id("AWS", account_id)
+    if not instance_id:
+        return jsonify({"status": "error", "message": f"AWS account {account_id} is not onboarded yet. Use Onboard first."}), 400
+    instance_name = instance_name or f"AWS-{account_id}"
+
+    scan_env_id = cortex_managed_outpost_id("AWS")
+    if not scan_env_id:
+        return jsonify({"status": "error", "message": "Could not resolve the MANAGED outpost (scan_env_id) for AWS."}), 400
+
+    template_url_link, tracking_guid, err, code = cortex_edit_instance_template(
+        "AWS", instance_id, scan_env_id, instance_name
+    )
+    if err is not None:
+        return jsonify(err), code
+
+    parsed = urllib.parse.urlparse(template_url_link)
+    fragment = parsed.fragment
+    qs = fragment.split("?", 1)[1] if "?" in fragment else ""
+    params = urllib.parse.parse_qs(qs, keep_blank_values=True)
+    template_url = params.get("templateURL", [""])[0]
+    stack_name = params.get("stackName", [f"CortexCloud-{account_id}"])[0]
+    cf_params = [f"ParameterKey={k[6:]},ParameterValue={v[0]}" for k, v in params.items() if k.startswith("param_")]
+    params_arg = ("--parameters " + " ".join(f'"{p}"' for p in cf_params)) if cf_params else ""
+
+    script = f"""
+set -uo pipefail
+echo "=== Cortex Cloud Re-align (AWS) ==="
+echo "Account  : {account_id}"
+echo "Instance : {instance_id}"
+echo "Stack    : {stack_name}"
+echo "Tracking : {tracking_guid}"
+echo ""
+echo "==> Updating CloudFormation stack with the new capabilities..."
+set +e
+OUT=$(aws cloudformation update-stack \\
+  --stack-name "{stack_name}" \\
+  --template-url "{template_url}" \\
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \\
+  {params_arg} \\
+  --region "{region}" --output json 2>&1)
+RC=$?
+set -e
+echo "$OUT"
+if echo "$OUT" | grep -q "No updates are to be performed"; then
+  echo "No stack updates needed — capabilities already deployed."
+elif [ $RC -ne 0 ]; then
+  if echo "$OUT" | grep -qi "does not exist"; then
+    echo "Stack not found — creating it instead..."
+    aws cloudformation create-stack --stack-name "{stack_name}" --template-url "{template_url}" \\
+      --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND {params_arg} \\
+      --region "{region}" --output json
+    aws cloudformation wait stack-create-complete --stack-name "{stack_name}" --region "{region}"
+  else
+    echo "✗ update-stack failed."; exit 1
+  fi
+else
+  echo "==> Waiting for stack update to complete..."
+  aws cloudformation wait stack-update-complete --stack-name "{stack_name}" --region "{region}"
+fi
+echo ""
+echo "Stack status:"
+aws cloudformation describe-stacks --stack-name "{stack_name}" --region "{region}" \\
+  --query "Stacks[0].StackStatus" --output text
+echo ""
+echo "[OK] Re-align applied. Capabilities refresh in Cortex within a few minutes."
+"""
+    task_id = create_task(
+        name="AWS Re-align — Cortex Capabilities",
+        command=script,
+        env_extra=get_aws_env(),
+        use_toolbox=True,
+    )
+    return jsonify({"status": "ok", "task_id": task_id, "instance_id": instance_id})
 
 
 # ─── GCP Onboarding ───────────────────────────────────────────────────────────
@@ -5022,23 +5237,11 @@ def onboarding_gcp():
             "cloud_provider": "GCP",
             "cloud_partition": "COMMERCIAL",
             "custom_resources_tags": [],
-            "collection_configuration": {
-                "audit_logs": {
-                    "enabled": True,
-                    "collection_method": "AUTOMATED",
-                }
-            },
+            "collection_configuration": cortex_collection_configuration("GCP"),
             "scope_modifications": {
                 "regions": {"enabled": False},
             },
-            "additional_capabilities": {
-                "xsiam_analytics": True,
-                "data_security_posture_management": True,
-                "registry_scanning": True,
-                "registry_scanning_options": {"type": "GCR"},
-                "serverless_scanning": True,
-                "agentless_disk_scanning": True,
-            },
+            "additional_capabilities": cortex_additional_capabilities("GCP"),
         }
     }
 
@@ -5105,17 +5308,24 @@ terraform {{
 variable "project_id" {{ type = string }}
 resource "google_project_service" "apis" {{
   for_each = toset([
+    # ── Core APIs (required everywhere) ──
+    "cloudasset.googleapis.com",          # Discovery Engine (asset inventory)
+    "cloudresourcemanager.googleapis.com",
+    "serviceusage.googleapis.com",        # required for Automation
+    "iam.googleapis.com",
+    # ── Audit Logs ──
     "logging.googleapis.com",
     "pubsub.googleapis.com",
-    "iam.googleapis.com",
-    "cloudresourcemanager.googleapis.com",
-    "compute.googleapis.com",
-    "cloudfunctions.googleapis.com",
-    "artifactregistry.googleapis.com",
-    "container.googleapis.com",
-    "cloudkms.googleapis.com",
-    "sqladmin.googleapis.com",
-    "storage.googleapis.com",
+    # ── Capability-specific ──
+    "compute.googleapis.com",             # Agentless Disk Scanning + Automation
+    "container.googleapis.com",           # Kubernetes Security + Automation
+    "cloudfunctions.googleapis.com",      # Serverless + Automation
+    "cloudkms.googleapis.com",            # Automation
+    "artifactregistry.googleapis.com",    # Registry Scanning
+    "storage.googleapis.com",             # DSPM / Serverless / Automation
+    "sqladmin.googleapis.com",            # DSPM
+    "bigquery.googleapis.com",            # DSPM + Automation
+    "bigtableadmin.googleapis.com",       # DSPM
   ])
   project            = var.project_id
   service            = each.value
@@ -5178,6 +5388,94 @@ echo "Click 'Test' to verify the connection."
         use_toolbox=True,
     )
     return jsonify({"status": "ok", "task_id": task_id, "template_url": template_url})
+
+
+@app.route("/api/onboarding/gcp/realign", methods=["POST"])
+def onboarding_gcp_realign():
+    """Re-align an EXISTING GCP instance to the full capability set via
+    edit_instance, enable the required APIs, then re-apply the updated Terraform
+    template in the original onboarding directory (reusing the state)."""
+    if not cortex_settings.get("api_key"):
+        return jsonify({"status": "error", "message": "Cortex credentials not configured."}), 400
+
+    project_id = gcp_credentials.get("project_id", "")
+    if not project_id:
+        return jsonify({"status": "error", "message": "GCP project_id not configured. Add GCP credentials first."}), 400
+
+    instance_id, instance_name = cortex_find_instance_id("GCP", project_id)
+    if not instance_id:
+        return jsonify({"status": "error", "message": f"GCP project {project_id} is not onboarded yet. Use Onboard first."}), 400
+    instance_name = instance_name or f"GCP-{project_id}"
+
+    scan_env_id = cortex_managed_outpost_id("GCP")
+    if not scan_env_id:
+        return jsonify({"status": "error", "message": "Could not resolve the MANAGED outpost (scan_env_id) for GCP."}), 400
+
+    template_url, tracking_guid, err, code = cortex_edit_instance_template(
+        "GCP", instance_id, scan_env_id, instance_name
+    )
+    if err is not None:
+        return jsonify(err), code
+
+    work_dir = "/tmp/cortex-gcp-onboarding"
+    script = f"""set -e
+echo "=========================================================="
+echo "  Cortex Cloud Re-align (GCP)"
+echo "=========================================================="
+echo "Project  : {project_id}"
+echo "Instance : {instance_id}"
+echo "Tracking : {tracking_guid}"
+echo ""
+
+echo "==> Authenticating gcloud with the service account..."
+gcloud auth activate-service-account --key-file="${{GOOGLE_APPLICATION_CREDENTIALS:-/tmp/.gcp_sa.json}}" --project="{project_id}" >/dev/null 2>&1 || true
+
+echo "==> Enabling required GCP APIs (Core + all capabilities)..."
+gcloud services enable \\
+  cloudasset.googleapis.com cloudresourcemanager.googleapis.com serviceusage.googleapis.com iam.googleapis.com \\
+  logging.googleapis.com pubsub.googleapis.com compute.googleapis.com container.googleapis.com \\
+  cloudfunctions.googleapis.com cloudkms.googleapis.com artifactregistry.googleapis.com storage.googleapis.com \\
+  sqladmin.googleapis.com bigquery.googleapis.com bigtableadmin.googleapis.com \\
+  --project "{project_id}"
+echo "  APIs enabled. Waiting 15s for propagation..."
+sleep 15
+echo ""
+
+WORK="{work_dir}"
+if [ ! -d "$WORK" ]; then
+  echo "Note: original onboarding dir not found — creating fresh (no prior state; resources may already exist)."
+  mkdir -p "$WORK"
+fi
+cd "$WORK"
+
+echo "==> Downloading updated Terraform template (edit_instance)..."
+curl -sfL -o edit.tar.gz "{template_url}"
+echo "==> Extracting over the existing directory (terraform.tfstate preserved)..."
+tar -xzf edit.tar.gz
+rm -f edit.tar.gz
+
+echo "==> terraform init"
+terraform init -input=false
+
+echo "==> terraform apply (reusing existing state — adds automation + kubernetes modules)"
+if [ -f template_params.tfvars ]; then
+  terraform apply --var-file=template_params.tfvars -var="project_id={project_id}" -auto-approve -no-color
+else
+  terraform apply -var="project_id={project_id}" -auto-approve -no-color
+fi
+
+echo ""
+echo "=========================================================="
+echo "  [OK] Re-align applied. Capabilities refresh in Cortex"
+echo "  within a few minutes — click Test to verify (10/10)."
+echo "=========================================================="
+"""
+    task_id = create_task(
+        name="GCP Re-align — Cortex Capabilities",
+        command=script,
+        use_toolbox=True,
+    )
+    return jsonify({"status": "ok", "task_id": task_id, "instance_id": instance_id})
 
 
 # ─── VCS Onboarding (Code Security) ─────────────────────────────────────────
@@ -5461,4 +5759,4 @@ def list_tasks():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5555, debug=True)
+    app.run(host="0.0.0.0", port=5555, debug=True, threaded=True)
