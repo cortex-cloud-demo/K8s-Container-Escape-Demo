@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Code-to-Cloud-to-SOC - K8s Container Escape Demo</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=38">
+    <link rel="stylesheet" href="/static/css/style.css?v=39">
     <link rel="stylesheet" href="/static/css/ui-enhance.css?v=1">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💀</text></svg>">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -190,6 +190,7 @@
                 <div class="step-actions">
                     <button class="btn btn-ghost" onclick="testAwsOnboarding()">Test</button>
                     <button class="btn btn-onboard" onclick="runAwsOnboarding()">Onboard</button>
+                    <button class="btn btn-ghost" onclick="realignAwsOnboarding()" title="Update an already-onboarded account to the full capability set (Automation, Kubernetes Security, …) and redeploy the stack">Re-align</button>
                 </div>
             </div>
 
@@ -203,6 +204,7 @@
                 <div class="step-actions">
                     <button class="btn btn-ghost" onclick="testGcpOnboarding()">Test</button>
                     <button class="btn btn-gcp" onclick="runGcpOnboarding()">Onboard</button>
+                    <button class="btn btn-ghost" onclick="realignGcpOnboarding()" title="Update an already-onboarded project to the full capability set (Automation, Kubernetes Security, …), enable missing APIs and re-apply the template">Re-align</button>
                 </div>
             </div>
 
@@ -305,25 +307,11 @@
                     <button class="btn btn-primary" onclick="buildPush()">Build & Push</button>
                     <button class="btn btn-ghost" onclick="copyEcrUri()" title="Resolve the full ECR repository URI (for the manual ECR pipeline inputs) and copy it to the clipboard">Get ECR URI</button>
                 </div>
-                <!-- Code-to-Cloud traceability guidance -->
-                <details class="build-c2c-tip">
-                    <summary>&#128161; Best for Code-to-Cloud traceability</summary>
-                    <div class="build-c2c-tip-body">
-                        <p>For a full Code-to-Cloud demo, build the image from a CI pipeline instead of this button:</p>
-                        <ol>
-                            <li><strong>Fork</strong> this repo into your GitHub organization that is <strong>onboarded in Cortex Cloud</strong>.</li>
-                            <li>In the fork, go to <em>Settings &rarr; Secrets and variables &rarr; Actions</em> and add these <strong>Repository secrets</strong>:
-                                <ul>
-                                    <li><code>GCP_SA_KEY</code>: the Service Account JSON key from the <em>GCP Credentials</em> step</li>
-                                    <li><code>GCP_PROJECT_ID</code>: your GCP project ID</li>
-                                    <li>Optional: <code>GAR_LOCATION</code> (default <code>europe-west1</code>), <code>GAR_REPOSITORY</code> (default <code>k8s-escape-demo-vuln-app</code>)</li>
-                                </ul>
-                            </li>
-                            <li>Under <em>Actions</em>, run <strong>&ldquo;02 (GCP) - Build &amp; Push Vulnerable Image to Artifact Registry&rdquo;</strong>.</li>
-                        </ol>
-                        <p>Cortex Cloud then links the running container back to the repo and commit through the <strong>image digest</strong> produced by the CI pipeline.</p>
-                    </div>
-                </details>
+                <!-- Local build is a quick path only; traceability lives on the Pipeline card -->
+                <div class="build-c2c-note">
+                    &#9888;&#65039; Local build &mdash; quick test only, <strong>no CI provenance</strong>.
+                    For Code-to-Cloud traceability use <strong>Build Image via Pipeline</strong> below.
+                </div>
             </div>
 
             <div class="step-card" id="card-pipeline-build">
@@ -333,6 +321,26 @@
                 </div>
                 <div class="step-name">Build Image via Pipeline</div>
                 <div class="step-desc" id="pipeline-build-desc">Trigger GitHub Actions (ECR) → build, tag by commit, resolve digest</div>
+                <div class="build-c2c-note build-c2c-note--best">
+                    &#128161; <strong>Best for Code-to-Cloud traceability.</strong>
+                    Cortex Cloud links the running container back to the repo &amp; commit through the <strong>image digest</strong> produced by CI.
+                </div>
+                <details class="build-c2c-tip">
+                    <summary>Run it manually in GitHub (without the dashboard)</summary>
+                    <div class="build-c2c-tip-body">
+                        <ol>
+                            <li><strong>Fork</strong> this repo into a GitHub org <strong>onboarded in Cortex Cloud</strong>.</li>
+                            <li>In the fork, <em>Settings &rarr; Secrets and variables &rarr; Actions</em> &rarr; add <strong>Repository secrets</strong>:
+                                <ul>
+                                    <li><strong>AWS/ECR:</strong> <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code> (+ optional <code>AWS_REGION</code>, <code>ECR_REPOSITORY</code>)</li>
+                                    <li><strong>GCP/GAR:</strong> <code>GCP_SA_KEY</code>, <code>GCP_PROJECT_ID</code> (+ optional <code>GAR_LOCATION</code> <code>europe-west1</code>, <code>GAR_REPOSITORY</code> <code>k8s-escape-demo-vuln-app</code>)</li>
+                                </ul>
+                            </li>
+                            <li>Under <em>Actions</em>, run the <strong>02 - Build &amp; Push Vulnerable Image</strong> workflow (ECR or GAR variant).</li>
+                        </ol>
+                        <p>The <strong>Trigger Pipeline</strong> button above does all this for you via the configured GitHub token &mdash; no repo secrets needed.</p>
+                    </div>
+                </details>
                 <div class="pipeline-image-panel" id="pipeline-image-panel" style="display:none;">
                     <div class="cluster-info-row">
                         <span class="cluster-info-label">Image</span>
@@ -2719,6 +2727,26 @@ clusters:
             <label for="gh-token">Fine-grained token <span style="opacity:.6;">(Actions: read/write, Contents: read)</span></label>
             <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off" />
         </div>
+        <details class="build-c2c-tip" style="margin:6px 0 10px;">
+            <summary>&#128273; How to create the token</summary>
+            <div class="build-c2c-tip-body" style="font-size:12px;">
+                <ol style="margin:6px 0;padding-left:18px;">
+                    <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a> <span style="opacity:.6;">(Settings &rarr; Developer settings &rarr; Fine-grained tokens &rarr; Generate new token)</span>.</li>
+                    <li><strong>Resource owner</strong>: the org/user that owns this repo (e.g. <code>cortex-cloud-demo</code>).</li>
+                    <li><strong>Expiration</strong>: short (e.g. 7 days) &mdash; this is a demo token.</li>
+                    <li><strong>Repository access</strong>: <em>Only select repositories</em> &rarr; pick <code>K8s-Container-Escape-Demo</code>.</li>
+                    <li><strong>Permissions &rarr; Repository permissions</strong>:
+                        <ul style="margin:4px 0;padding-left:16px;">
+                            <li><strong>Actions</strong>: Read and write</li>
+                            <li><strong>Contents</strong>: Read-only</li>
+                            <li><em>Metadata</em>: Read-only (added automatically)</li>
+                        </ul>
+                    </li>
+                    <li><strong>Generate token</strong>, copy the <code>github_pat_…</code> value, and paste it above.</li>
+                </ol>
+                <p style="margin:4px 0;opacity:.8;">Org-owned repos may require an admin to <strong>approve</strong> the fine-grained token before it works.</p>
+            </div>
+        </details>
         <p style="font-size:12px;opacity:.7;">The workflow must exist on the repo's <strong>default branch</strong> to be dispatchable. Credentials passed to the manual workflow are visible in the run's input panel — use short-lived, scoped keys.</p>
         <div class="modal-actions">
             <button class="btn btn-ghost" onclick="closeGithubSettings()">Cancel</button>
@@ -2782,6 +2810,6 @@ clusters:
     </div>
 </div>
 
-<script src="/static/js/app.js?v=67"></script>
+<script src="/static/js/app.js?v=68"></script>
 <script src="/static/js/ui-enhance.js?v=1" defer></script></body>
 </html>
