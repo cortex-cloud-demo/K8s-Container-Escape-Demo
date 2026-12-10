@@ -30,6 +30,11 @@ on:
         description: "AWS Secret Access Key (passed manually - use a short-lived key)"
         required: true
         type: string
+      aws_session_token:
+        description: "AWS Session Token (required only for temporary/STS credentials, e.g. ASIA... keys)"
+        required: false
+        default: ""
+        type: string
       image_tag:
         description: "Image tag (leave blank to use the commit SHA)"
         required: false
@@ -49,6 +54,7 @@ jobs:
         run: |
           echo "::add-mask::${{ inputs.aws_access_key_id }}"
           echo "::add-mask::${{ inputs.aws_secret_access_key }}"
+          if [ -n "${{ inputs.aws_session_token }}" ]; then echo "::add-mask::${{ inputs.aws_session_token }}"; fi
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,6 +64,7 @@ jobs:
         with:
           aws-access-key-id: ${{ inputs.aws_access_key_id }}
           aws-secret-access-key: ${{ inputs.aws_secret_access_key }}
+          aws-session-token: ${{ inputs.aws_session_token }}
           aws-region: ${{ inputs.aws_region }}
 
       - name: Login to Amazon ECR

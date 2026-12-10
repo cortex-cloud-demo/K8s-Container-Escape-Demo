@@ -5603,6 +5603,42 @@ def pipeline_dispatch():
     # Resolve registry coordinates from terraform outputs.
     if mode == "eks":
         aenv = os.environ.copy(); aenv.update(get_aws_env())
+
+        # ── Pre-flight AWS credential check ──────────────────────────────────
+        # The workflow passes the AWS keys as inputs; if they are missing,
+        # temporary without a session token, or expired, the GitHub run fails
+        # ~20s into "Configure AWS credentials". Catch it here first.
+        ak = aws_credentials.get("aws_access_key_id", "").strip()
+        sk = aws_credentials.get("aws_secret_access_key", "").strip()
+        st = aws_credentials.get("aws_session_token", "").strip()
+        if not ak or not sk:
+            return jsonify({"error": "AWS credentials not configured. Open the AWS Credentials card first."}), 400
+        if ak.startswith("ASIA") and not st:
+            return jsonify({"error": (
+                "Temporary AWS credentials (ASIA… key) require a session token, but none is set. "
+                "Re-paste your credentials including the session token in the AWS Credentials card."
+            )}), 400
+        # Live validation (catches expired/invalid tokens before dispatching).
+        try:
+            sts = subprocess.run(
+                toolbox_cmd("aws sts get-caller-identity --output json"),
+                shell=True, capture_output=True, text=True, env=aenv, timeout=25,
+            )
+            if sts.returncode != 0:
+                err = (sts.stderr or "").strip()
+                low = err.lower()
+                if "expiredtoken" in low or "expired" in low:
+                    hint = "Your temporary AWS credentials have expired. Refresh them in the AWS Credentials card and retry."
+                elif "invalidclienttokenid" in low or "signaturedoesnotmatch" in low or "security token" in low:
+                    hint = "Your AWS credentials are invalid. Check the access key / secret (and session token for ASIA… keys)."
+                else:
+                    hint = "AWS pre-flight check failed."
+                return jsonify({"error": f"{hint}", "detail": err[-400:]}), 400
+        except subprocess.TimeoutExpired:
+            return jsonify({"error": "AWS pre-flight check timed out (aws sts get-caller-identity). Check connectivity/credentials."}), 400
+        except Exception as e:
+            return jsonify({"error": f"AWS pre-flight check error: {e}"}), 500
+
         ecr_uri = tf_output(TERRAFORM_DIR, "ecr_repository_url", aenv)
         if not ecr_uri:
             return jsonify({"error": "Cannot resolve ECR repository URI. Run INFRA > Apply first."}), 400
@@ -5648,8 +5684,8 @@ write_state "" "" "" "" "" "dispatching"
 
 # Build workflow inputs
 if [ "$MODE" = "eks" ]; then
-  INPUTS=$(jq -n --arg uri "$ECR_URI" --arg region "$AWS_REGION" --arg ak "${AWS_ACCESS_KEY_ID:-}" --arg sk "${AWS_SECRET_ACCESS_KEY:-}" \
-    '{ecr_repository_uri:$uri, aws_region:$region, aws_access_key_id:$ak, aws_secret_access_key:$sk, image_tag:""}')
+  INPUTS=$(jq -n --arg uri "$ECR_URI" --arg region "$AWS_REGION" --arg ak "${AWS_ACCESS_KEY_ID:-}" --arg sk "${AWS_SECRET_ACCESS_KEY:-}" --arg st "${AWS_SESSION_TOKEN:-}" \
+    '{ecr_repository_uri:$uri, aws_region:$region, aws_access_key_id:$ak, aws_secret_access_key:$sk, aws_session_token:$st, image_tag:""}')
 else
   SA_KEY=$(cat /tmp/.gcp_sa.json 2>/dev/null || echo "")
   if [ -z "$SA_KEY" ]; then echo "FAILED: GCP service account JSON not available in toolbox."; write_state "" "" "" "" "" "error"; exit 1; fi
