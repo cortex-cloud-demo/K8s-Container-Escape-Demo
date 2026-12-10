@@ -82,6 +82,16 @@ This will:
 **Cortex** — Click **CORTEX > Configure**:
 - API Base URL, API Key ID, API Key
 
+**GCP** (GCP mode only) — Click **GCP > Configure** and paste the Service Account JSON key.
+
+**GitHub** (pipeline builds) — Click **GITHUB > Configure**: target `owner/repo`, optional ref, and a fine-grained token (Actions: read/write, Contents: read). See [Pipeline-driven build](#pipeline-driven-build-code-to-cloud-traceability).
+
+**Onboarding (phase 1)** — connect the prerequisites to the target Cortex tenant directly from the dashboard:
+- **AWS Onboarding** / **GCP Onboarding** — *Test* checks if the account/project is already onboarded; *Onboard* deploys the Cortex CloudFormation / connection.
+- **VCS Onboarding** — *Verify* shows repo + GitHub App install link; *Onboard* registers the repo in Cortex **Code Security** (`cortexcli code scan --repo-id`). The one-time GitHub App install stays a click in the Cortex console (it is a browser OAuth flow).
+
+> Azure is **out of scope** — the dashboard supports AWS and GCP only.
+
 ### 3. Deploy Infrastructure
 
 Click **INFRA > Apply** — deploys in 2 phases via the Runner Toolbox:
@@ -95,12 +105,48 @@ Click **INFRA > Apply** — deploys in 2 phases via the Runner Toolbox:
 | Connect | **Connect** | Generate kubeconfig for EKS |
 | Build | **Build & Push** | Docker build (linux/amd64) + push to ECR |
 | Build | **Get ECR URI** | Resolve the full ECR repository URI (from terraform output) and copy it to the clipboard — ready to paste into the manual ECR pipeline inputs |
-| Deploy | **Deploy** | K8s manifests: privileged pod + LoadBalancer (default ECR/AR image) |
+| Build | **Trigger Pipeline** | Dispatch the GitHub Actions build (ECR *or* GAR), wait for it, resolve the image **digest** — see below |
+| Deploy | **Deploy** | K8s manifests: privileged pod + LoadBalancer (default ECR/AR image, `:latest`) |
+| Deploy | **Deploy pipeline image** | Deploy the exact image the pipeline built, pinned by `@sha256:` digest (best for code-to-cloud traceability) |
 | Deploy | **Custom image** | Same deploy, but prompts for a custom container image to run instead of the default |
 
 > **Custom image flow:** click **Get ECR URI** to grab the repository URI, run the
 > *"02 (Manual ECR) - Build & Push"* GitHub Actions workflow (paste the URI + AWS
 > creds as inputs), then **Deploy → Custom image** with that image reference.
+
+#### Pipeline-driven build (code-to-cloud traceability)
+
+> 📘 **Full guide with AWS & GCP examples and sequence diagrams:** [`pipeline/README.md`](pipeline/README.md)
+
+For a faithful **Code → Cloud → SOC** trace (same image across repo, registry and
+runtime), build the image from the repo's CI pipeline instead of the local
+**Build & Push** button. The dashboard can drive this end-to-end:
+
+1. **Settings → GitHub Pipeline → Configure** — set the target `owner/repo`
+   (defaults to your git remote), an optional ref/branch, and a **fine-grained
+   GitHub token** scoped to that repo with **Actions: read & write** and
+   **Contents: read**. Click **Test** to validate.
+2. **Build → Trigger Pipeline** — dispatches the manual-input workflow matching
+   the active infra mode (`02-ecr-manual-build-push-image.yml` for EKS/ECR,
+   `02-gcp-manual-build-push-image.yml` for GCP/GAR). The dashboard passes the
+   registry coordinates + cloud credentials as workflow inputs (no repo secrets
+   required), polls the run to completion, and resolves the resulting image
+   **digest** from the registry.
+3. **Deploy → Deploy pipeline image** — deploys `…@sha256:<digest>` so the
+   running container, the registry image and the build commit share one identity.
+   The **Code → Cloud → SOC** tab then pivots from a runtime alert back to the
+   exact commit and Dockerfile.
+
+> [!IMPORTANT]
+> `workflow_dispatch` via the API only works when the workflow file exists on the
+> repo's **default branch**. Fork this repo (into a GitHub org **onboarded in
+> Cortex Cloud**) and ensure these workflows are on its default branch before
+> dispatching.
+>
+> Manual-workflow inputs (cloud credentials) are visible in the Actions run's
+> parameter panel — they are **not** secrets. Use short-lived, scoped keys and
+> rotate them after the run. AWS **session tokens are not passed** to the ECR
+> workflow; use access-key/secret credentials for pipeline builds.
 
 ### 5. AppSec — Shift-Left Scanning
 

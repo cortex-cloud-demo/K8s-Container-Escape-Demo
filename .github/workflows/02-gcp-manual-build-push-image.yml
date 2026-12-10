@@ -1,0 +1,94 @@
+name: "02 (Manual GCP) - Build & Push Vulnerable Image to Artifact Registry (manual inputs)"
+
+# Build & push the vulnerable app image to a GCP Artifact Registry whose
+# coordinates and a service-account key are provided MANUALLY at dispatch time
+# (e.g. a GAR repo created by the demo dashboard). Nothing is read from repo
+# secrets here.
+#
+# SECURITY NOTE: workflow_dispatch inputs are shown in the Actions run
+# parameters and are NOT stored as secrets. Use a service account scoped to
+# Artifact Registry writes (roles/artifactregistry.writer) and rotate the key
+# after the run. The key is masked in the job logs via ::add-mask:: below, but
+# remains visible in the run's input panel.
+
+on:
+  workflow_dispatch:
+    inputs:
+      gar_location:
+        description: "Artifact Registry location (e.g. europe-west1)"
+        required: true
+        default: "europe-west1"
+        type: string
+      gcp_project_id:
+        description: "GCP project ID"
+        required: true
+        type: string
+      gar_repository:
+        description: "Artifact Registry repository ID (e.g. k8s-escape-demo-vuln-app)"
+        required: true
+        default: "k8s-escape-demo-vuln-app"
+        type: string
+      gcp_sa_key:
+        description: "Service account JSON key (passed manually - use a scoped, short-lived key)"
+        required: true
+        type: string
+      image_tag:
+        description: "Image tag (leave blank to use the commit SHA)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    name: Build & Push to Artifact Registry (manual)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Mask credentials in logs
+        run: echo "::add-mask::${{ inputs.gcp_sa_key }}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ inputs.gcp_sa_key }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ inputs.gar_location }}-docker.pkg.dev --quiet
+
+      - name: Build, tag, and push image to Artifact Registry
+        env:
+          GAR_REGISTRY: ${{ inputs.gar_location }}-docker.pkg.dev/${{ inputs.gcp_project_id }}/${{ inputs.gar_repository }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          GIT_COMMIT: ${{ github.sha }}
+          GIT_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          IMAGE_TAG="${INPUT_IMAGE_TAG:-}"
+          if [ -z "$IMAGE_TAG" ]; then
+            IMAGE_TAG="$GIT_COMMIT"
+          fi
+
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          docker build \
+            --build-arg GIT_COMMIT="$GIT_COMMIT" \
+            --build-arg GIT_REPO_URL="$GIT_REPO_URL" \
+            --build-arg BUILD_DATE="$BUILD_DATE" \
+            -t "$GAR_REGISTRY/vuln-app:$IMAGE_TAG" .
+          docker tag "$GAR_REGISTRY/vuln-app:$IMAGE_TAG" "$GAR_REGISTRY/vuln-app:latest"
+          docker push "$GAR_REGISTRY/vuln-app:$IMAGE_TAG"
+          docker push "$GAR_REGISTRY/vuln-app:latest"
+
+          echo "## Image Pushed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Image:** \`$GAR_REGISTRY/vuln-app:$IMAGE_TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Latest:** \`$GAR_REGISTRY/vuln-app:latest\`" >> "$GITHUB_STEP_SUMMARY"
