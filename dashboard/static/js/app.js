@@ -1957,6 +1957,7 @@ async function dispatchPipeline() {
             }, 3000);
         } else {
             termWrite(`ERROR: ${data.error || data.message || 'Unknown error'}\n`);
+            if (data.detail) termWrite(`  detail: ${data.detail}\n`);
             renderPipelineImage({ status: 'error' });
         }
     } catch (e) {
