@@ -127,7 +127,7 @@ Dans **Settings → GitHub Pipeline → Configure** :
      `ecr_repository_uri`, `aws_region`, `aws_access_key_id`, `aws_secret_access_key`,
      `aws_session_token`, `image_tag` (vide → `github.sha`), et
      `cortex_api_url` / `cortex_api_key_id` / `cortex_api_key` (scan Cortex CLI) ;
-   - côté CI : build → `cortexcli image scan` de l'image exacte → push ;
+   - côté CI : build → `cortexcli code scan --source GITHUB_ACTIONS` (repo) → `cortexcli image scan` de l'image exacte → push ;
    - **poll** le run jusqu'à `conclusion: success` ;
    - résout le digest : `aws ecr describe-images --image-ids imageTag=<sha>`.
 4. **Phase 4** : `Deploy → Deploy pipeline image` → déploie
@@ -156,6 +156,7 @@ sequenceDiagram
         GH-->>DB: run id + head_sha
     end
     GH->>GH: docker build (--build-arg GIT_COMMIT…)<br/>tags :<sha> + :latest
+    GH->>CX: cortexcli code scan (repo, --source GITHUB_ACTIONS)
     GH->>CX: cortexcli image scan (image exacte, avant push)
     CX-->>GH: Build Image enregistrée (lien repo / pipeline → image)
     GH->>ECR: docker push :<sha> / :latest
@@ -185,7 +186,7 @@ sequenceDiagram
      `gar_location`, `gcp_project_id`, `gar_repository`, `gcp_sa_key` (SA JSON),
      `image_tag` (vide → `github.sha`), et
      `cortex_api_url` / `cortex_api_key_id` / `cortex_api_key` (scan Cortex CLI) ;
-   - côté CI : build → `cortexcli image scan` de l'image exacte → push ;
+   - côté CI : build → `cortexcli code scan --source GITHUB_ACTIONS` (repo) → `cortexcli image scan` de l'image exacte → push ;
    - **poll** le run jusqu'à `success` ;
    - résout le digest :
      `gcloud artifacts docker images describe <AR_URL>/vuln-app:<sha> --format='value(image_summary.digest)'`.
@@ -215,6 +216,7 @@ sequenceDiagram
         GH-->>DB: run id + head_sha
     end
     GH->>GH: gcloud auth + docker build<br/>(--build-arg GIT_COMMIT…) tags :<sha> + :latest
+    GH->>CX: cortexcli code scan (repo, --source GITHUB_ACTIONS)
     GH->>CX: cortexcli image scan (image exacte, avant push)
     CX-->>GH: Build Image enregistrée (lien repo / pipeline → image)
     GH->>GAR: docker push :<sha> / :latest
