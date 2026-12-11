@@ -5,11 +5,17 @@ name: "02 (Manual GCP) - Build & Push Vulnerable Image to Artifact Registry (man
 # (e.g. a GAR repo created by the demo dashboard). Nothing is read from repo
 # secrets here.
 #
+# Code-to-Cloud traceability: when Cortex API credentials are provided, the
+# exact image built here is scanned with Cortex CLI BEFORE it is pushed. Cortex
+# records it as a Build Image linked to this repo/pipeline run, and the same
+# image ID is later seen in the registry (GAR) and at runtime (GKE), which
+# closes the Repository -> Pipeline -> Image -> Registry -> Runtime chain.
+#
 # SECURITY NOTE: workflow_dispatch inputs are shown in the Actions run
 # parameters and are NOT stored as secrets. Use a service account scoped to
-# Artifact Registry writes (roles/artifactregistry.writer) and rotate the key
-# after the run. The key is masked in the job logs via ::add-mask:: below, but
-# remains visible in the run's input panel.
+# Artifact Registry writes (roles/artifactregistry.writer) and a dedicated
+# Cortex API key, and rotate them after the run. Secrets are masked in the job
+# logs via ::add-mask:: below, but remain visible in the run's input panel.
 
 on:
   workflow_dispatch:
@@ -37,18 +43,35 @@ on:
         required: false
         default: ""
         type: string
+      cortex_api_url:
+        description: "Cortex API URL (e.g. https://api-<tenant>.xdr.<region>.paloaltonetworks.com) - enables the Cortex CLI image scan"
+        required: false
+        default: ""
+        type: string
+      cortex_api_key_id:
+        description: "Cortex API key ID"
+        required: false
+        default: ""
+        type: string
+      cortex_api_key:
+        description: "Cortex API key (use a dedicated, short-lived key)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build-and-push:
-    name: Build & Push to Artifact Registry (manual)
+    name: Build, Scan & Push to Artifact Registry (manual)
     runs-on: ubuntu-latest
 
     steps:
       - name: Mask credentials in logs
-        run: echo "::add-mask::${{ inputs.gcp_sa_key }}"
+        run: |
+          echo "::add-mask::${{ inputs.gcp_sa_key }}"
+          if [ -n "${{ inputs.cortex_api_key }}" ]; then echo "::add-mask::${{ inputs.cortex_api_key }}"; fi
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,7 +87,7 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker ${{ inputs.gar_location }}-docker.pkg.dev --quiet
 
-      - name: Build, tag, and push image to Artifact Registry
+      - name: Build image
         env:
           GAR_REGISTRY: ${{ inputs.gar_location }}-docker.pkg.dev/${{ inputs.gcp_project_id }}/${{ inputs.gar_repository }}
           INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
@@ -79,16 +102,67 @@ jobs:
           fi
 
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          IMAGE_REF="$GAR_REGISTRY/vuln-app:$IMAGE_TAG"
 
           docker build \
             --build-arg GIT_COMMIT="$GIT_COMMIT" \
             --build-arg GIT_REPO_URL="$GIT_REPO_URL" \
             --build-arg BUILD_DATE="$BUILD_DATE" \
-            -t "$GAR_REGISTRY/vuln-app:$IMAGE_TAG" .
-          docker tag "$GAR_REGISTRY/vuln-app:$IMAGE_TAG" "$GAR_REGISTRY/vuln-app:latest"
-          docker push "$GAR_REGISTRY/vuln-app:$IMAGE_TAG"
-          docker push "$GAR_REGISTRY/vuln-app:latest"
+            -t "$IMAGE_REF" .
+          docker tag "$IMAGE_REF" "$GAR_REGISTRY/vuln-app:latest"
+
+          echo "IMAGE_REF=$IMAGE_REF" >> "$GITHUB_ENV"
+          echo "LATEST_REF=$GAR_REGISTRY/vuln-app:latest" >> "$GITHUB_ENV"
+          echo "Built image: $IMAGE_REF (id: $(docker image inspect --format '{{.Id}}' "$IMAGE_REF"))"
+
+      - name: Install Cortex CLI (from the Cortex tenant)
+        if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
+        env:
+          CORTEX_API_URL: ${{ inputs.cortex_api_url }}
+          CORTEX_API_KEY_ID: ${{ inputs.cortex_api_key_id }}
+          CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
+        run: |
+          set -euo pipefail
+          ARCH=$(dpkg --print-architecture 2>/dev/null || uname -m)
+          SIGNED_URL=$(curl -sf \
+            "${CORTEX_API_URL%/}/public_api/v1/unified-cli/releases/download-link?os=linux&architecture=${ARCH}" \
+            -H "x-xdr-auth-id: ${CORTEX_API_KEY_ID}" \
+            -H "Authorization: ${CORTEX_API_KEY}" | jq -r '.signed_url')
+          if [ -z "$SIGNED_URL" ] || [ "$SIGNED_URL" = "null" ]; then
+            echo "::error::Could not get the Cortex CLI download link from the tenant (check the API URL / key)."
+            exit 1
+          fi
+          sudo curl -sfL -o /usr/local/bin/cortexcli "$SIGNED_URL"
+          sudo chmod +x /usr/local/bin/cortexcli
+          echo "cortexcli $(cortexcli --version 2>/dev/null || echo installed)"
+
+      - name: Cortex CLI image scan (Code-to-Cloud traceability)
+        if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
+        # Never block the push: the demo image is vulnerable by design, and a
+        # scan outage must not break the build. Lineage is just skipped then.
+        continue-on-error: true
+        env:
+          CORTEX_API_URL: ${{ inputs.cortex_api_url }}
+          CORTEX_API_KEY_ID: ${{ inputs.cortex_api_key_id }}
+          CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
+        run: |
+          # --soft-fail is a global flag: it must come BEFORE the module name.
+          cortexcli --soft-fail \
+            --api-base-url "${CORTEX_API_URL%/}" \
+            --api-key "$CORTEX_API_KEY" \
+            --api-key-id "$CORTEX_API_KEY_ID" \
+            image scan "$IMAGE_REF" --timeout 300
+
+      - name: Warn when the Cortex scan is skipped
+        if: ${{ inputs.cortex_api_url == '' || inputs.cortex_api_key_id == '' || inputs.cortex_api_key == '' }}
+        run: echo "::warning::Cortex API credentials not provided - image not scanned, Code-to-Cloud lineage (pipeline -> image) will not be recorded."
+
+      - name: Push image to Artifact Registry
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE_REF"
+          docker push "$LATEST_REF"
 
           echo "## Image Pushed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Image:** \`$GAR_REGISTRY/vuln-app:$IMAGE_TAG\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Latest:** \`$GAR_REGISTRY/vuln-app:latest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Image:** \`$IMAGE_REF\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Latest:** \`$LATEST_REF\`" >> "$GITHUB_STEP_SUMMARY"

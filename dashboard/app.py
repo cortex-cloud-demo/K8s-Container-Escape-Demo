@@ -5692,6 +5692,17 @@ else
   INPUTS=$(jq -n --arg loc "$GAR_LOCATION" --arg proj "$GCP_PROJECT" --arg repo "$GAR_REPO" --arg key "$SA_KEY" \
     '{gar_location:$loc, gcp_project_id:$proj, gar_repository:$repo, gcp_sa_key:$key, image_tag:""}')
 fi
+
+# Code-to-Cloud: pass the Cortex API credentials so the workflow scans the exact
+# image it builds with Cortex CLI (Build Image -> lineage repo/pipeline -> image).
+# CORTEX_API_* come from /tmp/.cortex_env, sourced by toolbox_cmd.
+if [ -n "${CORTEX_API_URL:-}" ] && [ -n "${CORTEX_API_KEY_ID:-}" ] && [ -n "${CORTEX_API_KEY:-}" ]; then
+  INPUTS=$(echo "$INPUTS" | jq --arg url "$CORTEX_API_URL" --arg kid "$CORTEX_API_KEY_ID" --arg key "$CORTEX_API_KEY" \
+    '. + {cortex_api_url:$url, cortex_api_key_id:$kid, cortex_api_key:$key}')
+  echo "==> Cortex CLI image scan: enabled (Code-to-Cloud lineage)"
+else
+  echo "==> Cortex CLI image scan: SKIPPED (Cortex API not configured in the dashboard) - no Code-to-Cloud lineage"
+fi
 PAYLOAD=$(jq -n --arg ref "$REF" --argjson inputs "$INPUTS" '{ref:$ref, inputs:$inputs}')
 
 DISPATCH_EPOCH=$(date -u +%s)
