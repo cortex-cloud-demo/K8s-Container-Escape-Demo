@@ -3820,10 +3820,16 @@ def cortex_soc_alerts():
     try:
         data = json.loads(result.get("response", "{}"))
         incidents = data.get("reply", {}).get("incidents", [])
+        console = cortex_console_base()
         alerts = []
         for inc in incidents:
+            inc_id = inc.get("incident_id")
+            # Console link to the case: prefer the URL returned by the API,
+            # otherwise build it from the tenant console base.
+            url = inc.get("xdr_url") or (f"{console}/incident-view?caseId={inc_id}" if console and inc_id else "")
             alerts.append({
-                "id": inc.get("incident_id"),
+                "id": inc_id,
+                "url": url,
                 "name": inc.get("description", inc.get("incident_name", "Unknown")),
                 "severity": inc.get("severity", "unknown"),
                 "status": inc.get("status", ""),

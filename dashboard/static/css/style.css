@@ -2127,6 +2127,21 @@ body {
 .soc-alert-severity.low { background: rgba(34,197,94,0.2); color: var(--accent-green); }
 .soc-alert-body { flex: 1; }
 .soc-alert-name { font-size: 0.8rem; font-weight: 600; color: var(--text); }
+.soc-alert-link { color: inherit; text-decoration: none; }
+.soc-alert-link:hover { color: var(--accent-cyan, #06b6d4); text-decoration: underline; }
+.soc-alert-case {
+    display: inline-block;
+    margin-right: 0.35rem;
+    padding: 0 0.35rem;
+    border-radius: 4px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: var(--accent-cyan, #06b6d4);
+    background: rgba(6, 182, 212, 0.1);
+    border: 1px solid rgba(6, 182, 212, 0.3);
+    text-decoration: none;
+}
+.soc-alert-case:hover { background: rgba(6, 182, 212, 0.2); }
 .soc-alert-desc { font-size: 0.7rem; color: var(--text-dim); margin-top: 2px; }
 .soc-alert-time { font-size: 0.65rem; color: var(--text-dim); flex-shrink: 0; }
 .soc-alert-mitre { font-size: 0.6rem; color: var(--accent-purple); margin-top: 3px; }
