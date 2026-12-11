@@ -111,7 +111,7 @@ Click **INFRA > Apply** — deploys in 2 phases via the Runner Toolbox:
 | Deploy | **Custom image** | Same deploy, but prompts for a custom container image to run instead of the default |
 
 > **Custom image flow:** click **Get ECR URI** to grab the repository URI, run the
-> *"02 (Manual ECR) - Build & Push"* GitHub Actions workflow (paste the URI + AWS
+> *"Build & Scan Image → ECR (Dashboard)"* GitHub Actions workflow (paste the URI + AWS
 > creds as inputs), then **Deploy → Custom image** with that image reference.
 
 #### Pipeline-driven build (code-to-cloud traceability)

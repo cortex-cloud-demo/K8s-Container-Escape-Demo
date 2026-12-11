@@ -1,4 +1,4 @@
-name: "02 (GCP) - Build & Push Vulnerable Image to Artifact Registry"
+name: "Build & Push Image → GAR (Repo secrets)"
 
 on:
   workflow_dispatch:

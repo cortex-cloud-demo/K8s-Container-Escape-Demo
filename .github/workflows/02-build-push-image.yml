@@ -1,4 +1,4 @@
-name: "02 - Build & Push Vulnerable Image to ECR"
+name: "Build & Push Image → ECR (Repo secrets)"
 
 on:
   workflow_dispatch:

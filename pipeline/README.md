@@ -241,8 +241,8 @@ sequenceDiagram
 | Déploiement par digest | `POST /api/k8s/deploy` `{ "image": "repo@sha256:…" }` |
 | Config GitHub | `GET/POST /api/credentials/github`, `POST /api/credentials/github/test` |
 | Onboarding VCS | `POST /api/onboarding/vcs`, `GET /api/onboarding/vcs/status` |
-| Workflow ECR (manuel) | `.github/workflows/02-ecr-manual-build-push-image.yml` |
-| Workflow GAR (manuel) | `.github/workflows/02-gcp-manual-build-push-image.yml` |
+| Workflow ECR — « Build & Scan Image → ECR (Dashboard) » | `.github/workflows/02-ecr-manual-build-push-image.yml` |
+| Workflow GAR — « Build & Scan Image → GAR (Dashboard) » | `.github/workflows/02-gcp-manual-build-push-image.yml` |
 | Pivot code→cloud | `GET /api/code-to-cloud-pivot` (utilise le commit+digest du build pipeline) |
 
 Format de `.pipeline_image.json` :
