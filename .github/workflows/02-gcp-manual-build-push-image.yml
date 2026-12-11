@@ -123,6 +123,11 @@ jobs:
           CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
         run: |
           set -euo pipefail
+          # The CWP image scanner needs libhyperscan at runtime; without it the
+          # scanner exits 127 ("failed to execute scanner: CWP, exit status 127").
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libhyperscan5 \
+            || sudo apt-get install -y -qq --no-install-recommends libhyperscan-dev
           ARCH=$(dpkg --print-architecture 2>/dev/null || uname -m)
           SIGNED_URL=$(curl -sf \
             "${CORTEX_API_URL%/}/public_api/v1/unified-cli/releases/download-link?os=linux&architecture=${ARCH}" \
@@ -137,6 +142,7 @@ jobs:
           echo "cortexcli $(cortexcli --version 2>/dev/null || echo installed)"
 
       - name: Cortex CLI image scan (Code-to-Cloud traceability)
+        id: cortex_scan
         if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
         # Never block the push: the demo image is vulnerable by design, and a
         # scan outage must not break the build. Lineage is just skipped then.
@@ -152,6 +158,17 @@ jobs:
             --api-key "$CORTEX_API_KEY" \
             --api-key-id "$CORTEX_API_KEY_ID" \
             image scan "$IMAGE_REF" --timeout 300
+
+      - name: Diagnose Cortex scan failure
+        if: ${{ steps.cortex_scan.outcome == 'failure' }}
+        run: |
+          echo "::warning::Cortex CLI image scan failed - Code-to-Cloud lineage (pipeline -> image) not recorded for this run."
+          echo "== CWP scanner files"; ls -la ~/.cortexcli/CWP 2>/dev/null || echo "(no ~/.cortexcli/CWP)"
+          for b in ~/.cortexcli/CWP/*; do
+            [ -f "$b" ] || continue
+            file "$b" || true
+            echo "== missing shared libraries for $b:"; ldd "$b" 2>/dev/null | grep "not found" || echo "  none"
+          done
 
       - name: Warn when the Cortex scan is skipped
         if: ${{ inputs.cortex_api_url == '' || inputs.cortex_api_key_id == '' || inputs.cortex_api_key == '' }}
