@@ -336,7 +336,7 @@
                                     <li><strong>GCP/GAR:</strong> <code>GCP_SA_KEY</code>, <code>GCP_PROJECT_ID</code> (+ optional <code>GAR_LOCATION</code> <code>europe-west1</code>, <code>GAR_REPOSITORY</code> <code>k8s-escape-demo-vuln-app</code>)</li>
                                 </ul>
                             </li>
-                            <li>Under <em>Actions</em>, run the <strong>02 - Build &amp; Push Vulnerable Image</strong> workflow (ECR or GAR variant).</li>
+                            <li>Under <em>Actions</em>, run the <strong>Build &amp; Push Image → ECR (Repo secrets)</strong> or <strong>Build &amp; Push Image → GAR (Repo secrets)</strong> workflow.</li>
                         </ol>
                         <p>The <strong>Trigger Pipeline</strong> button above does all this for you via the configured GitHub token &mdash; no repo secrets needed.</p>
                     </div>
@@ -2810,6 +2810,6 @@ clusters:
     </div>
 </div>
 
-<script src="/static/js/app.js?v=70"></script>
+<script src="/static/js/app.js?v=71"></script>
 <script src="/static/js/ui-enhance.js?v=1" defer></script></body>
 </html>

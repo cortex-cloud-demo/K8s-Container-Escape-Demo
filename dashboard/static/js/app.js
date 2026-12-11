@@ -2141,7 +2141,7 @@ async function copyEcrUri() {
         termWrite(`ECR repository URI : ${uri}\n`);
         termWrite(`Region             : ${data.region}\n`);
         termWrite('\nPaste this as the "ecr_repository_uri" input of the\n');
-        termWrite('"02 (Manual ECR) - Build & Push" pipeline.\n');
+        termWrite('"Build & Scan Image → ECR (Dashboard)" pipeline.\n');
         // Best-effort copy to clipboard (requires a secure context).
         try {
             await navigator.clipboard.writeText(uri);

@@ -1,4 +1,4 @@
-name: "02 (Manual GCP) - Build & Push Vulnerable Image to Artifact Registry (manual inputs)"
+name: "Build & Scan Image → GAR (Dashboard)"
 
 # Build & push the vulnerable app image to a GCP Artifact Registry whose
 # coordinates and a service-account key are provided MANUALLY at dispatch time
