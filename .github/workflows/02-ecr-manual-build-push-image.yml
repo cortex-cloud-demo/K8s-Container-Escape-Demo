@@ -4,11 +4,17 @@ name: "02 (Manual ECR) - Build & Push Vulnerable Image (manual inputs)"
 # AWS credentials are provided MANUALLY at dispatch time (e.g. an ECR created by
 # the demo dashboard). Nothing is read from repo secrets here.
 #
+# Code-to-Cloud traceability: when Cortex API credentials are provided, the
+# exact image built here is scanned with Cortex CLI BEFORE it is pushed. Cortex
+# records it as a Build Image linked to this repo/pipeline run, and the same
+# image ID is later seen in the registry (ECR) and at runtime (EKS), which
+# closes the Repository -> Pipeline -> Image -> Registry -> Runtime chain.
+#
 # SECURITY NOTE: workflow_dispatch inputs are shown in the Actions run
-# parameters and are NOT stored as secrets. Use short-lived / scoped AWS keys
-# (ideally an ECR-push-only IAM policy) and rotate them after the run. The keys
-# are masked in the job logs via ::add-mask:: below, but remain visible in the
-# run's input panel.
+# parameters and are NOT stored as secrets. Use short-lived / scoped keys
+# (ideally an ECR-push-only IAM policy and a dedicated Cortex API key) and
+# rotate them after the run. Secrets are masked in the job logs via
+# ::add-mask:: below, but remain visible in the run's input panel.
 
 on:
   workflow_dispatch:
@@ -40,13 +46,28 @@ on:
         required: false
         default: ""
         type: string
+      cortex_api_url:
+        description: "Cortex API URL (e.g. https://api-<tenant>.xdr.<region>.paloaltonetworks.com) - enables the Cortex CLI image scan"
+        required: false
+        default: ""
+        type: string
+      cortex_api_key_id:
+        description: "Cortex API key ID"
+        required: false
+        default: ""
+        type: string
+      cortex_api_key:
+        description: "Cortex API key (use a dedicated, short-lived key)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build-and-push:
-    name: Build & Push to ECR (manual)
+    name: Build, Scan & Push to ECR (manual)
     runs-on: ubuntu-latest
 
     steps:
@@ -55,6 +76,7 @@ jobs:
           echo "::add-mask::${{ inputs.aws_access_key_id }}"
           echo "::add-mask::${{ inputs.aws_secret_access_key }}"
           if [ -n "${{ inputs.aws_session_token }}" ]; then echo "::add-mask::${{ inputs.aws_session_token }}"; fi
+          if [ -n "${{ inputs.cortex_api_key }}" ]; then echo "::add-mask::${{ inputs.cortex_api_key }}"; fi
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,7 +92,7 @@ jobs:
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build, tag, and push image to ECR
+      - name: Build image
         env:
           ECR_REPOSITORY_URI: ${{ inputs.ecr_repository_uri }}
           INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
@@ -86,16 +108,68 @@ jobs:
           fi
 
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          IMAGE_REF="$ECR_REPOSITORY_URI:$IMAGE_TAG"
 
           docker build \
             --build-arg GIT_COMMIT="$GIT_COMMIT" \
             --build-arg GIT_REPO_URL="$GIT_REPO_URL" \
             --build-arg BUILD_DATE="$BUILD_DATE" \
-            -t "$ECR_REPOSITORY_URI:$IMAGE_TAG" .
-          docker tag "$ECR_REPOSITORY_URI:$IMAGE_TAG" "$ECR_REPOSITORY_URI:latest"
-          docker push "$ECR_REPOSITORY_URI:$IMAGE_TAG"
+            -t "$IMAGE_REF" .
+          docker tag "$IMAGE_REF" "$ECR_REPOSITORY_URI:latest"
+
+          echo "IMAGE_REF=$IMAGE_REF" >> "$GITHUB_ENV"
+          echo "Built image: $IMAGE_REF (id: $(docker image inspect --format '{{.Id}}' "$IMAGE_REF"))"
+
+      - name: Install Cortex CLI (from the Cortex tenant)
+        if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
+        env:
+          CORTEX_API_URL: ${{ inputs.cortex_api_url }}
+          CORTEX_API_KEY_ID: ${{ inputs.cortex_api_key_id }}
+          CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
+        run: |
+          set -euo pipefail
+          ARCH=$(dpkg --print-architecture 2>/dev/null || uname -m)
+          SIGNED_URL=$(curl -sf \
+            "${CORTEX_API_URL%/}/public_api/v1/unified-cli/releases/download-link?os=linux&architecture=${ARCH}" \
+            -H "x-xdr-auth-id: ${CORTEX_API_KEY_ID}" \
+            -H "Authorization: ${CORTEX_API_KEY}" | jq -r '.signed_url')
+          if [ -z "$SIGNED_URL" ] || [ "$SIGNED_URL" = "null" ]; then
+            echo "::error::Could not get the Cortex CLI download link from the tenant (check the API URL / key)."
+            exit 1
+          fi
+          sudo curl -sfL -o /usr/local/bin/cortexcli "$SIGNED_URL"
+          sudo chmod +x /usr/local/bin/cortexcli
+          echo "cortexcli $(cortexcli --version 2>/dev/null || echo installed)"
+
+      - name: Cortex CLI image scan (Code-to-Cloud traceability)
+        if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
+        # Never block the push: the demo image is vulnerable by design, and a
+        # scan outage must not break the build. Lineage is just skipped then.
+        continue-on-error: true
+        env:
+          CORTEX_API_URL: ${{ inputs.cortex_api_url }}
+          CORTEX_API_KEY_ID: ${{ inputs.cortex_api_key_id }}
+          CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
+        run: |
+          # --soft-fail is a global flag: it must come BEFORE the module name.
+          cortexcli --soft-fail \
+            --api-base-url "${CORTEX_API_URL%/}" \
+            --api-key "$CORTEX_API_KEY" \
+            --api-key-id "$CORTEX_API_KEY_ID" \
+            image scan "$IMAGE_REF" --timeout 300
+
+      - name: Warn when the Cortex scan is skipped
+        if: ${{ inputs.cortex_api_url == '' || inputs.cortex_api_key_id == '' || inputs.cortex_api_key == '' }}
+        run: echo "::warning::Cortex API credentials not provided - image not scanned, Code-to-Cloud lineage (pipeline -> image) will not be recorded."
+
+      - name: Push image to ECR
+        env:
+          ECR_REPOSITORY_URI: ${{ inputs.ecr_repository_uri }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE_REF"
           docker push "$ECR_REPOSITORY_URI:latest"
 
           echo "## Image Pushed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Image:** \`$ECR_REPOSITORY_URI:$IMAGE_TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Image:** \`$IMAGE_REF\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Latest:** \`$ECR_REPOSITORY_URI:latest\`" >> "$GITHUB_STEP_SUMMARY"

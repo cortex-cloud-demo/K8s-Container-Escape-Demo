@@ -87,10 +87,21 @@ Dans **Settings → GitHub Pipeline → Configure** :
 > branch de ton fork.
 
 > [!WARNING]
-> Les *inputs* des workflows manuels (identifiants cloud) apparaissent dans le panneau
-> de paramètres du run — ce **ne sont pas** des secrets. Utilise des clés **courtes et
-> scopées**, et révoque-les après. Le **session token AWS n'est pas transmis** : utilise
-> une paire access-key / secret-key pour les builds pipeline.
+> Les *inputs* des workflows manuels (identifiants cloud **et clé API Cortex**) apparaissent
+> dans le panneau de paramètres du run — ce **ne sont pas** des secrets (ils sont masqués
+> dans les logs, pas dans ce panneau). Utilise des clés **courtes et scopées** (clé Cortex
+> dédiée à la démo), et révoque-les après. Les credentials AWS temporaires (`ASIA…`) sont
+> supportés : le **session token** est transmis.
+
+> [!NOTE]
+> **Traçabilité Code-to-Cloud.** Si l'API Cortex est configurée dans le dashboard, le
+> workflow scanne l'image **exacte** qu'il vient de construire avec **Cortex CLI**
+> (`cortexcli image scan`), **avant** le push. Cortex l'enregistre comme *Build Image*
+> rattachée au repo et au run de pipeline ; la même image (même ID) est ensuite vue dans le
+> registry puis au runtime, ce qui ferme la chaîne
+> **Repository → Pipeline → Image → Registry → Runtime**. Le scan est non bloquant
+> (`--soft-fail`, image vulnérable par conception). Sans API Cortex configurée, le scan est
+> sauté (avertissement dans le run) et le lien pipeline → image n'est pas créé.
 
 ---
 
@@ -114,7 +125,9 @@ Dans **Settings → GitHub Pipeline → Configure** :
    - résout l'URI ECR depuis le `terraform output ecr_repository_url` ;
    - dispatche `02-ecr-manual-build-push-image.yml` avec les *inputs* :
      `ecr_repository_uri`, `aws_region`, `aws_access_key_id`, `aws_secret_access_key`,
-     `image_tag` (vide → `github.sha`) ;
+     `aws_session_token`, `image_tag` (vide → `github.sha`), et
+     `cortex_api_url` / `cortex_api_key_id` / `cortex_api_key` (scan Cortex CLI) ;
+   - côté CI : build → `cortexcli image scan` de l'image exacte → push ;
    - **poll** le run jusqu'à `conclusion: success` ;
    - résout le digest : `aws ecr describe-images --image-ids imageTag=<sha>`.
 4. **Phase 4** : `Deploy → Deploy pipeline image` → déploie
@@ -135,7 +148,7 @@ sequenceDiagram
 
     Op->>DB: Trigger Pipeline (mode EKS)
     DB->>DB: tf output ecr_repository_url
-    DB->>GH: POST workflows/02-ecr-manual.../dispatches<br/>(uri, region, AWS keys, tag="")
+    DB->>GH: POST workflows/02-ecr-manual.../dispatches<br/>(uri, region, AWS keys, Cortex API, tag="")
     Note over GH: workflow_dispatch<br/>(fichier requis sur default branch)
     GH-->>DB: 204 Accepted
     loop poll runs
@@ -143,6 +156,8 @@ sequenceDiagram
         GH-->>DB: run id + head_sha
     end
     GH->>GH: docker build (--build-arg GIT_COMMIT…)<br/>tags :<sha> + :latest
+    GH->>CX: cortexcli image scan (image exacte, avant push)
+    CX-->>GH: Build Image enregistrée (lien repo / pipeline → image)
     GH->>ECR: docker push :<sha> / :latest
     GH-->>DB: conclusion = success
     DB->>ECR: describe-images imageTag=<sha>
@@ -168,7 +183,9 @@ sequenceDiagram
    - résout `artifact_registry_url` + `artifact_registry_repository_id` (terraform) ;
    - dispatche `02-gcp-manual-build-push-image.yml` avec les *inputs* :
      `gar_location`, `gcp_project_id`, `gar_repository`, `gcp_sa_key` (SA JSON),
-     `image_tag` (vide → `github.sha`) ;
+     `image_tag` (vide → `github.sha`), et
+     `cortex_api_url` / `cortex_api_key_id` / `cortex_api_key` (scan Cortex CLI) ;
+   - côté CI : build → `cortexcli image scan` de l'image exacte → push ;
    - **poll** le run jusqu'à `success` ;
    - résout le digest :
      `gcloud artifacts docker images describe <AR_URL>/vuln-app:<sha> --format='value(image_summary.digest)'`.
@@ -190,7 +207,7 @@ sequenceDiagram
 
     Op->>DB: Trigger Pipeline (mode GCP)
     DB->>DB: tf output artifact_registry_url / repository_id
-    DB->>GH: POST workflows/02-gcp-manual.../dispatches<br/>(location, project, repo, SA JSON, tag="")
+    DB->>GH: POST workflows/02-gcp-manual.../dispatches<br/>(location, project, repo, SA JSON, Cortex API, tag="")
     Note over GH: workflow_dispatch<br/>(fichier requis sur default branch)
     GH-->>DB: 204 Accepted
     loop poll runs
@@ -198,6 +215,8 @@ sequenceDiagram
         GH-->>DB: run id + head_sha
     end
     GH->>GH: gcloud auth + docker build<br/>(--build-arg GIT_COMMIT…) tags :<sha> + :latest
+    GH->>CX: cortexcli image scan (image exacte, avant push)
+    CX-->>GH: Build Image enregistrée (lien repo / pipeline → image)
     GH->>GAR: docker push :<sha> / :latest
     GH-->>DB: conclusion = success
     DB->>GAR: gcloud artifacts docker images describe :<sha>
@@ -247,7 +266,10 @@ Format de `.pipeline_image.json` :
 |---|---|---|
 | `dispatch HTTP 404` | workflow absent de la **default branch** / token sans accès | merge le workflow sur la default branch ; vérifie le scope du token |
 | `dispatch HTTP 403/401` | token invalide ou permissions manquantes | *Actions: read/write*, *Contents: read* sur le bon repo |
-| Build échoue côté CI | identifiants cloud invalides en *inputs* | re-saisir des clés valides (AWS : **pas** de session token) |
+| Build échoue côté CI | identifiants cloud invalides en *inputs* | re-saisir des clés valides ; clés `ASIA…` : session token obligatoire (pré-check dashboard) |
+| `ExpiredToken` / `invalid security token` | credentials AWS temporaires expirés ou incomplets | rafraîchir les credentials dans la carte *AWS Credentials* |
+| Étape *Install Cortex CLI* en échec | URL / clé API Cortex invalides, ou runner sans accès au tenant | vérifier *Settings → Cortex* ; le push continue, mais sans lien pipeline → image |
+| Pas de lignée Code-to-Cloud après le run | scan sauté (API Cortex non configurée) ou job de traçage pas encore passé | configurer l'API Cortex et relancer ; sinon attendre le cycle de traçage périodique |
 | `could not resolve image digest` | run OK mais tag introuvable au registry | vérifier droits de push, et que l'URI/dépôt résolu correspond |
 | Impossible de résoudre l'URI registry | infra non appliquée | `INFRA → Apply` d'abord |
 | Rien ne bouge après *Trigger* | token/repo non configurés | *GitHub Pipeline → Configure* |
