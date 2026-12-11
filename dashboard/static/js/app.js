@@ -3913,6 +3913,11 @@ async function pivotRefresh() {
 
 let socAutoInterval = null;
 
+// Escape text coming from the tenant before injecting it into innerHTML.
+function socEsc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 async function socRefresh() {
     try {
         const res = await fetch('/api/cortex/soc-alerts');
@@ -3963,12 +3968,21 @@ async function socRefresh() {
             const time = a.created ? new Date(a.created).toLocaleTimeString() : '';
             const date = a.created ? new Date(a.created).toLocaleDateString() : '';
             const mitreStr = (a.mitre || []).map(m => typeof m === 'string' ? m : `${m.technique_id} ${m.technique_name || ''}`).join(', ');
+            const name = socEsc(a.name || 'Alert');
+            // Clickable link to the case in the Cortex console (new tab).
+            const safeUrl = /^https:\/\//.test(a.url || '') ? socEsc(a.url) : '';
+            const nameHtml = safeUrl
+                ? `<a class="soc-alert-link" href="${safeUrl}" target="_blank" rel="noopener noreferrer" title="Open case #${socEsc(a.id)} in Cortex">${name}</a>`
+                : name;
+            const caseBadge = (safeUrl && a.id)
+                ? `<a class="soc-alert-case" href="${safeUrl}" target="_blank" rel="noopener noreferrer">Case #${socEsc(a.id)} &#8599;</a>`
+                : '';
             return `<div class="soc-alert-item">
                 <span class="soc-alert-severity ${sevClass}">${sev}</span>
                 <div class="soc-alert-body">
-                    <div class="soc-alert-name">${a.name || 'Alert'}</div>
-                    <div class="soc-alert-desc">${a.host || ''} ${a.alert_count ? '(' + a.alert_count + ' alerts)' : ''}</div>
-                    ${mitreStr ? `<div class="soc-alert-mitre">MITRE: ${mitreStr}</div>` : ''}
+                    <div class="soc-alert-name">${nameHtml}</div>
+                    <div class="soc-alert-desc">${caseBadge} ${socEsc(a.host || '')} ${a.alert_count ? '(' + a.alert_count + ' alerts)' : ''}</div>
+                    ${mitreStr ? `<div class="soc-alert-mitre">MITRE: ${socEsc(mitreStr)}</div>` : ''}
                 </div>
                 <span class="soc-alert-time">${date}<br>${time}</span>
             </div>`;
