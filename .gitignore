@@ -19,3 +19,4 @@ dashboard/gke_gcloud_auth_plugin_cache
 **/__pycache__/
 **/*.pyc
 K8s-Container-Escape-Film/
+**/.terraform.tfstate.lock.info
