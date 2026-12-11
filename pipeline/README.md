@@ -269,6 +269,7 @@ Format de `.pipeline_image.json` :
 | Build échoue côté CI | identifiants cloud invalides en *inputs* | re-saisir des clés valides ; clés `ASIA…` : session token obligatoire (pré-check dashboard) |
 | `ExpiredToken` / `invalid security token` | credentials AWS temporaires expirés ou incomplets | rafraîchir les credentials dans la carte *AWS Credentials* |
 | Étape *Install Cortex CLI* en échec | URL / clé API Cortex invalides, ou runner sans accès au tenant | vérifier *Settings → Cortex* ; le push continue, mais sans lien pipeline → image |
+| `failed to execute scanner: CWP, exit status 127` | bibliothèque `libhyperscan` absente du runner (requise par le scanner CWP) | installée par l'étape *Install Cortex CLI* ; l'étape *Diagnose Cortex scan failure* liste les autres bibliothèques manquantes éventuelles |
 | Pas de lignée Code-to-Cloud après le run | scan sauté (API Cortex non configurée) ou job de traçage pas encore passé | configurer l'API Cortex et relancer ; sinon attendre le cycle de traçage périodique |
 | `could not resolve image digest` | run OK mais tag introuvable au registry | vérifier droits de push, et que l'URI/dépôt résolu correspond |
 | Impossible de résoudre l'URI registry | infra non appliquée | `INFRA → Apply` d'abord |
