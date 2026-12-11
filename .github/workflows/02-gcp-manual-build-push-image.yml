@@ -151,13 +151,24 @@ jobs:
           CORTEX_API_URL: ${{ inputs.cortex_api_url }}
           CORTEX_API_KEY_ID: ${{ inputs.cortex_api_key_id }}
           CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
+          # CI context: without a pipeline + build identifier, Cortex treats the
+          # upload as a plain CLI scan (not listed under CI Image Scans, and the
+          # Build Image has no pipeline to attach to for Code-to-Cloud lineage).
+          CI_PIPELINE_ID: ${{ github.workflow }}
+          CI_BUILD_ID: ${{ github.run_id }}
+          CI_JOB_NAME: ${{ github.job }}
         run: |
           # --soft-fail is a global flag: it must come BEFORE the module name.
           cortexcli --soft-fail \
             --api-base-url "${CORTEX_API_URL%/}" \
             --api-key "$CORTEX_API_KEY" \
             --api-key-id "$CORTEX_API_KEY_ID" \
-            image scan "$IMAGE_REF" --timeout 300
+            image scan \
+            --timeout 300 \
+            --ci-pipeline-id "$CI_PIPELINE_ID" \
+            --ci-build-id "$CI_BUILD_ID" \
+            --ci-job-name "$CI_JOB_NAME" \
+            "$IMAGE_REF"
 
       - name: Diagnose Cortex scan failure
         if: ${{ steps.cortex_scan.outcome == 'failure' }}
