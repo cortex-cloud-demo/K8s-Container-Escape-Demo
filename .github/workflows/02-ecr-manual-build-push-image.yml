@@ -146,6 +146,37 @@ jobs:
           sudo chmod +x /usr/local/bin/cortexcli
           echo "cortexcli $(cortexcli --version 2>/dev/null || echo installed)"
 
+      # Code scan of the repo (IaC / SCA / secrets) from this same CI run.
+      # Official "CLI pipeline code snippets" pattern for GitHub Actions:
+      # --source GITHUB_ACTIONS attributes the results to the CI platform.
+      # --repo-id is the onboarded repo (owner/name), so the findings attach to
+      # the existing GitHub repository, not to a second CLI-created repository.
+      - name: Set up Node.js 22 (required by Cortex CLI code scan)
+        if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cortex CLI code scan (repo IaC / SCA / secrets)
+        id: cortex_code_scan
+        if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
+        continue-on-error: true
+        env:
+          CORTEX_API_URL: ${{ inputs.cortex_api_url }}
+          CORTEX_API_KEY_ID: ${{ inputs.cortex_api_key_id }}
+          CORTEX_API_KEY: ${{ inputs.cortex_api_key }}
+        run: |
+          cortexcli --soft-fail \
+            --api-base-url "${CORTEX_API_URL%/}" \
+            --api-key "$CORTEX_API_KEY" \
+            --api-key-id "$CORTEX_API_KEY_ID" \
+            code scan \
+            --directory "${{ github.workspace }}" \
+            --repo-id "${{ github.repository }}" \
+            --repo-url "${{ github.server_url }}/${{ github.repository }}" \
+            --branch "${{ github.ref_name }}" \
+            --source "GITHUB_ACTIONS"
+
       - name: Cortex CLI image scan (Code-to-Cloud traceability)
         id: cortex_scan
         if: ${{ inputs.cortex_api_url != '' && inputs.cortex_api_key_id != '' && inputs.cortex_api_key != '' }}
